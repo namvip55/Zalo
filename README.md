@@ -29,7 +29,7 @@ Bot-Member-Zalo/
 └── web/           Next.js dashboard, đọc chung dữ liệu trong bot/data
 ```
 
-Xem hướng dẫn cấu hình và chạy bot trả lời DM tự động tại [personal-bot/README.md](personal-bot/README.md).
+Xem hướng dẫn cấu hình và chạy bot trả lời DM tự động trên **VPS hoặc máy tính cá nhân** (`start-windows.bat` / `start-local.sh`) tại [personal-bot/README.md](personal-bot/README.md).
 
 Bot và web cần chạy trên cùng máy hoặc dùng chung persistent volume.
 

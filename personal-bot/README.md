@@ -31,7 +31,45 @@ trên **tài khoản Zalo cá nhân** bằng chuỗi **API AI miễn phí có t�
 - **An toàn PM2**: khi `AI_REPLY_ENABLED=0` hoặc chưa điền cookies/IMEI, tiến trình đứng chờ sạch sẽ
   thay vì crash-loop.
 
-## Cài đặt nhanh
+## Triển khai trên máy tính cá nhân (Windows / macOS / Linux)
+
+Không cần VPS hay PM2 — bạn có thể chạy trực tiếp trên máy tính cá nhân:
+
+### Windows (1-click hoặc dòng lệnh)
+
+1. Nhấp đúp [start-windows.bat](start-windows.bat) để mở menu tương tác (tự tạo `.venv`, cài thư viện, tạo `.env` từ `.env.example` ở lần chạy đầu).
+2. Hoặc chạy trực tiếp từ CMD/PowerShell trong thư mục `personal-bot`:
+
+```bat
+start-windows.bat ai-test "Xin chào, trả lời ngắn gọn 1 câu"
+start-windows.bat check-session
+start-windows.bat start
+start-windows.bat test
+```
+
+> Lưu ý: Nếu chạy độc lập trên máy tính cá nhân (không dùng `bot/`), bạn có thể đổi `SQLITE_DB_PATH=./data/personal-bot.db` trong `personal-bot/.env`.
+
+**Tự chạy nền khi mở máy (tuỳ chọn, không cần quyền Admin):**
+
+```powershell
+# Cài tự khởi động (ghi log vào personal-bot\logs\personal-bot.log)
+powershell -ExecutionPolicy Bypass -File scripts\autostart-windows.ps1
+
+# Gỡ tự khởi động
+powershell -ExecutionPolicy Bypass -File scripts\autostart-windows.ps1 -Uninstall
+```
+
+### macOS / Linux
+
+```bash
+cd personal-bot
+chmod +x start-local.sh
+./start-local.sh ai-test "Xin chào, trả lời ngắn gọn 1 câu"
+./start-local.sh check-session
+./start-local.sh start
+```
+
+## Cài đặt nhanh (thủ công / VPS)
 
 ```bash
 cd personal-bot

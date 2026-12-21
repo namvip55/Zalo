@@ -12,6 +12,17 @@ from .cookies import load_zalo_credentials
 from .db import BotDatabase
 
 
+def _configure_utf8_stdio() -> None:
+    """Ensure Vietnamese logs/prompts render cleanly on Windows CMD/PowerShell."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _configure_logging() -> None:
     logging.basicConfig(
         level=logging.INFO,
@@ -193,6 +204,7 @@ Cách dùng:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     _configure_logging()
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else ""
