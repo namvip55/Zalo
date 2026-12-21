@@ -34,6 +34,25 @@ if [ -d "$WEB_DIR" ]; then
   cd "$BOT_DIR"
 fi
 
+PERSONAL_BOT_DIR="$REPO_DIR/personal-bot"
+if [ -d "$PERSONAL_BOT_DIR" ]; then
+  if [ ! -f "$PERSONAL_BOT_DIR/.env" ] && [ -f "$PERSONAL_BOT_DIR/.env.example" ]; then
+    cp "$PERSONAL_BOT_DIR/.env.example" "$PERSONAL_BOT_DIR/.env"
+    echo "Created personal-bot/.env from .env.example."
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    cd "$PERSONAL_BOT_DIR"
+    if [ ! -d ".venv" ]; then
+      python3 -m venv .venv
+    fi
+    .venv/bin/pip install -q -r requirements.txt
+    .venv/bin/python -m unittest discover -s tests
+    cd "$BOT_DIR"
+  else
+    echo "Warning: python3 not found — skipping personal-bot setup."
+  fi
+fi
+
 pm2 startOrReload ecosystem.config.cjs
 pm2 save
 

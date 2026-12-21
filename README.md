@@ -24,9 +24,12 @@ Telegram.
 
 ```text
 Bot-Member-Zalo/
-├── bot/   TypeScript worker, SQLite, Zalo listener, Telegram, cron
-└── web/   Next.js dashboard, đọc chung dữ liệu trong bot/data
+├── bot/           TypeScript worker, SQLite, Zalo listener (zca-js, co-admin), Telegram, cron
+├── personal-bot/  Python worker (Its-VrxxDev/zlapi, tài khoản cá nhân) tự động trả lời DM bằng AI miễn phí
+└── web/           Next.js dashboard, đọc chung dữ liệu trong bot/data
 ```
+
+Xem hướng dẫn cấu hình và chạy bot trả lời DM tự động tại [personal-bot/README.md](personal-bot/README.md).
 
 Bot và web cần chạy trên cùng máy hoặc dùng chung persistent volume.
 

@@ -180,8 +180,23 @@ npm install
 npm rebuild better-sqlite3
 npm --prefix ../web install
 npm --prefix ../web run build
+# Cập nhật personal-bot (Python / zlapi) nếu dùng AI tự động trả lời DM
+cd ../personal-bot
+if [ ! -d .venv ]; then python3 -m venv .venv; fi
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m unittest discover -s tests
+cd ../bot
 pm2 startOrReload ecosystem.config.cjs
 npm run install-cron
+```
+
+Sau khi cấu hình `personal-bot/.env` (xem `personal-bot/README.md`), kiểm tra nhanh:
+
+```bash
+cd ../personal-bot
+.venv/bin/python run.py ai-test "Test trên VPS"
+.venv/bin/python run.py check-session
+pm2 logs zalo-personal-ai --lines 50
 ```
 
 Chạy lại `npm run install-cron` sau update là an toàn; script tự thay block cron cũ, không nhân đôi job.

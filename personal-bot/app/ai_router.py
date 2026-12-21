@@ -1,0 +1,225 @@
+from __future__ import annotations
+
+import re
+import threading
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import requests
+
+from .ai_providers import ProviderError, call_gemini, call_openai_compatible
+from .config import AiConfig
+
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+@dataclass(frozen=True)
+class ProviderDescriptor:
+    name: str
+    model: str
+    api_key: str
+    base_url: str = ""
+    extra_headers: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class ProviderAttempt:
+    provider: str
+    model: str
+    error: str
+
+
+@dataclass(frozen=True)
+class AiReplyResult:
+    text: str
+    provider: str
+    model: str
+    latency_ms: int
+    attempts: tuple[ProviderAttempt, ...]
+
+
+class AiExhaustedError(Exception):
+    """Raised when every configured AI provider failed."""
+
+    def __init__(self, attempts: Sequence[ProviderAttempt]) -> None:
+        self.attempts = tuple(attempts)
+        summary = "; ".join(f"{a.provider}({a.model}): {a.error}" for a in self.attempts)
+        super().__init__(f"Tất cả nguồn AI đều lỗi — {summary}")
+
+
+def truncate_reply(text: str, max_chars: int) -> str:
+    """Clean control characters and truncate gracefully to fit Zalo chat."""
+    cleaned = _CONTROL_CHAR_RE.sub("", (text or "").replace("\r\n", "\n").replace("\r", "\n")).strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if max_chars <= 3:
+        return cleaned[:max_chars]
+
+    cutoff = max_chars - 3
+    window = cleaned[:cutoff]
+    min_break = int(cutoff * 0.5)
+
+    for sep in ("\n\n", "\n", ". ", "! ", "? ", " "):
+        idx = window.rfind(sep)
+        if idx >= min_break:
+            return window[: idx + (1 if sep in (". ", "! ", "? ") else 0)].rstrip() + "..."
+    return window.rstrip() + "..."
+
+
+class AiRouter:
+    """Multi-provider free AI router with automatic fallback and circuit-breaker cooldowns."""
+
+    def __init__(
+        self,
+        config: AiConfig,
+        *,
+        http_post: Callable[..., Any] = requests.post,
+        now_fn: Callable[[], float] = time.time,
+    ) -> None:
+        self.config = config
+        self._http_post = http_post
+        self._now_fn = now_fn
+        self._lock = threading.Lock()
+        self._cooldown_until: dict[str, float] = {}
+        self._providers = self._build_providers(config)
+
+    def _build_providers(self, config: AiConfig) -> list[ProviderDescriptor]:
+        ps = config.provider_settings
+        result: list[ProviderDescriptor] = []
+        for name in config.providers:
+            if name == "gemini" and ps.gemini_api_key:
+                result.append(ProviderDescriptor(name="gemini", model=ps.gemini_model, api_key=ps.gemini_api_key))
+            elif name == "groq" and ps.groq_api_key:
+                result.append(
+                    ProviderDescriptor(
+                        name="groq",
+                        model=ps.groq_model,
+                        api_key=ps.groq_api_key,
+                        base_url=GROQ_BASE_URL,
+                    )
+                )
+            elif name == "openrouter" and ps.openrouter_api_key:
+                headers: list[tuple[str, str]] = [("X-Title", ps.openrouter_app_name or "Bot-Member-Zalo")]
+                if ps.openrouter_site_url:
+                    headers.append(("HTTP-Referer", ps.openrouter_site_url))
+                result.append(
+                    ProviderDescriptor(
+                        name="openrouter",
+                        model=ps.openrouter_model,
+                        api_key=ps.openrouter_api_key,
+                        base_url=OPENROUTER_BASE_URL,
+                        extra_headers=tuple(headers),
+                    )
+                )
+            elif name == "custom" and ps.custom_base_url and ps.custom_model:
+                result.append(
+                    ProviderDescriptor(
+                        name="custom",
+                        model=ps.custom_model,
+                        api_key=ps.custom_api_key,
+                        base_url=ps.custom_base_url,
+                    )
+                )
+        return result
+
+    def list_providers(self) -> list[dict[str, str]]:
+        return [{"name": p.name, "model": p.model} for p in self._providers]
+
+    def _ordered_candidates(self) -> list[ProviderDescriptor]:
+        now = self._now_fn()
+        with self._lock:
+            ready = [p for p in self._providers if self._cooldown_until.get(p.name, 0.0) <= now]
+            if ready:
+                return ready
+            return sorted(self._providers, key=lambda p: self._cooldown_until.get(p.name, 0.0))
+
+    def _mark_failure(self, name: str, err: ProviderError) -> None:
+        if err.rate_limited:
+            cooldown = 60.0
+        elif err.auth_error:
+            cooldown = 300.0
+        else:
+            cooldown = 30.0
+        with self._lock:
+            self._cooldown_until[name] = self._now_fn() + cooldown
+
+    def _clear_failure(self, name: str) -> None:
+        with self._lock:
+            self._cooldown_until.pop(name, None)
+
+    def _build_system_prompt(self, sender_name: str) -> str:
+        base = self.config.system_prompt.strip()
+        if sender_name.strip():
+            return f"{base}\nNgười đang nhắn tin với bạn tên là: {sender_name.strip()}."
+        return base
+
+    def generate_reply(
+        self,
+        *,
+        history: Sequence[dict[str, str]],
+        user_message: str,
+        sender_name: str = "",
+    ) -> AiReplyResult:
+        if not self._providers:
+            raise AiExhaustedError(
+                [ProviderAttempt(provider="none", model="-", error="Chưa cấu hình API key/URL nguồn AI nào.")]
+            )
+
+        system_prompt = self._build_system_prompt(sender_name)
+        timeout_sec = max(1.0, self.config.timeout_ms / 1000.0)
+        attempts: list[ProviderAttempt] = []
+        started = time.monotonic()
+
+        for provider in self._ordered_candidates():
+            try:
+                if provider.name == "gemini":
+                    raw_text = call_gemini(
+                        api_key=provider.api_key,
+                        model=provider.model,
+                        system_prompt=system_prompt,
+                        history=history,
+                        user_message=user_message,
+                        temperature=self.config.temperature,
+                        max_output_tokens=self.config.max_output_tokens,
+                        timeout_sec=timeout_sec,
+                        http_post=self._http_post,
+                    )
+                else:
+                    raw_text = call_openai_compatible(
+                        provider_name=provider.name,
+                        base_url=provider.base_url,
+                        api_key=provider.api_key,
+                        model=provider.model,
+                        system_prompt=system_prompt,
+                        history=history,
+                        user_message=user_message,
+                        temperature=self.config.temperature,
+                        max_output_tokens=self.config.max_output_tokens,
+                        timeout_sec=timeout_sec,
+                        extra_headers=dict(provider.extra_headers) if provider.extra_headers else None,
+                        http_post=self._http_post,
+                    )
+
+                final_text = truncate_reply(raw_text, self.config.max_reply_chars)
+                if not final_text:
+                    raise ProviderError(provider.name, "Empty response after cleanup")
+
+                self._clear_failure(provider.name)
+                latency_ms = int((time.monotonic() - started) * 1000)
+                return AiReplyResult(
+                    text=final_text,
+                    provider=provider.name,
+                    model=provider.model,
+                    latency_ms=latency_ms,
+                    attempts=tuple(attempts),
+                )
+            except ProviderError as exc:
+                self._mark_failure(provider.name, exc)
+                attempts.append(ProviderAttempt(provider=provider.name, model=provider.model, error=exc.message))
+
+        raise AiExhaustedError(attempts)

@@ -48,3 +48,12 @@ _templates/
 .windsurf/
 .aider*
 CLAUDE.md
+
+# Python / personal-bot
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+cookies.json
+personal-cookies*.json
