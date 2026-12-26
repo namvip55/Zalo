@@ -1,3 +1,4 @@
+import { runtimeConfig } from "./runtime-config.js";
 import { config } from "./config.js";
 import {
   login,
@@ -32,7 +33,7 @@ import { ensureWarmupStarted, daysCollected, warmupDaysRemaining } from "./warmu
 
 /** Chỉ ghi tương tác cho group ta quản lý (bỏ qua DM / group khác). */
 function isTargetThread(threadId: unknown): boolean {
-  if (!config.groupId) return true; // chưa cấu hình group → ghi tất cả (giai đoạn dò group id)
+  if (!config.groupId) return false;
   return String(threadId ?? "") === config.groupId;
 }
 
@@ -208,6 +209,7 @@ export async function runListener(): Promise<void> {
 
   api.listener.on("group_event", (ev: any) => {
     try {
+      if (!isTargetThread(ev?.threadId ?? ev?.data?.groupId ?? ev?.data?.group_id)) return;
       const type = String(ev?.type ?? "").toLowerCase();
       const now2 = Date.now();
       // Thành viên mới join → ghi nhận (first_seen_at = giờ; luật miễn người mới ở M2).
@@ -269,7 +271,7 @@ export async function runListener(): Promise<void> {
     try {
       const votes = await fetchGroupPollVotes(api, config.groupId, {
         maxPages: 50,
-        throttleMs: config.zaloThrottleMs,
+        throttleMs: runtimeConfig.zaloThrottleMs,
       });
       let written = 0;
       for (const v of votes) {

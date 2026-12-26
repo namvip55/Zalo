@@ -49,10 +49,19 @@ export async function sendTelegramText(text: string): Promise<void> {
 export async function sendApprovalMessage(input: {
   scanRunId: number;
   text: string;
-}): Promise<void> {
-  await telegramCall("sendMessage", {
+}): Promise<number> {
+  // Chỉ gửi nút duyệt sau khi đã gửi đủ danh sách, kể cả kế hoạch lớn.
+  let text = input.text;
+  const prefix = "Kỳ #" + input.scanRunId + " (tiếp theo)\n";
+  while (text.length > 3900) {
+    const end = text.lastIndexOf("\n", 3700);
+    if (end < prefix.length) throw new Error("Một dòng trong kế hoạch quá dài để gửi Telegram.");
+    await sendTelegramText(text.slice(0, end));
+    text = prefix + text.slice(end + 1);
+  }
+  const sent = await telegramCall<{ message_id: number }>("sendMessage", {
     chat_id: config.telegramChatId,
-    text: input.text,
+    text,
     disable_web_page_preview: true,
     reply_markup: {
       inline_keyboard: [
@@ -63,6 +72,8 @@ export async function sendApprovalMessage(input: {
       ],
     },
   });
+  if (!Number.isSafeInteger(sent?.message_id) || sent.message_id <= 0) throw new Error("Telegram chưa xác nhận gửi duyệt.");
+  return sent.message_id;
 }
 
 export async function answerCallbackQuery(callbackQueryId: string, text: string): Promise<void> {

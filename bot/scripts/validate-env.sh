@@ -51,7 +51,7 @@ fi
 
 dry_run="$(read_env DRY_RUN)"
 if [ "${dry_run:-1}" != "1" ]; then
-  echo "Warning: DRY_RUN=$dry_run in .env. Cron overrides cleanup jobs to DRY_RUN=0 when scheduled."
+  echo "Warning: DRY_RUN=$dry_run in .env. Cron uses this setting too."
 fi
 
 self_listen="$(read_env ZALO_SELF_LISTEN)"

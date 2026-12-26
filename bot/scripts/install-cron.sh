@@ -35,11 +35,11 @@ CRON_TZ=Asia/Ho_Chi_Minh
 # Poll voter backup sync. Listener also runs this every 6h; this cron is idempotent fallback.
 17 */6 * * * cd "$BOT_DIR" && "$NPM_BIN" run sync-votes >> "$LOG_DIR/sync-votes.log" 2>&1
 
-# Monthly group warning. Sends only because DRY_RUN=0 and SEND_GROUP_WARNINGS=1 are set here.
-0 9 25 * * cd "$BOT_DIR" && DRY_RUN=0 SEND_GROUP_WARNINGS=1 "$NPM_BIN" run cleanup-warn >> "$LOG_DIR/cleanup-warn.log" 2>&1
+# Monthly group warning. Respect DRY_RUN and SEND_GROUP_WARNINGS in .env.
+0 9 25 * * cd "$BOT_DIR" && "$NPM_BIN" run cleanup-warn >> "$LOG_DIR/cleanup-warn.log" 2>&1
 
 # Monthly cleanup plan. Sends Telegram approval; actual remove happens after approval via telegram-poll.
-0 9 3 * * cd "$BOT_DIR" && DRY_RUN=0 "$NPM_BIN" run monthly-cleanup >> "$LOG_DIR/monthly-cleanup.log" 2>&1
+0 9 3 * * cd "$BOT_DIR" && "$NPM_BIN" run monthly-cleanup >> "$LOG_DIR/monthly-cleanup.log" 2>&1
 $MARKER_END
 EOF
 

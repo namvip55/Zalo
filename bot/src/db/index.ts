@@ -122,7 +122,7 @@ export function upsertMember(input: {
        ON CONFLICT(zalo_user_id) DO UPDATE SET
          display_name = CASE WHEN @name != '' THEN @name ELSE display_name END,
          role         = CASE WHEN @role != '' THEN @role ELSE role END,
-         joined_at    = COALESCE(members.joined_at, @joinedAt),
+         joined_at    = COALESCE(@joinedAt, members.joined_at),
          is_active    = 1,
          left_at      = NULL`,
     )
@@ -381,10 +381,10 @@ export function markCleanupPlanItemsForRun(input: {
     });
 }
 
-export function hasCleanupWarning(zaloUserId: string): boolean {
+export function hasCleanupWarning(zaloUserId: string, before = Number.MAX_SAFE_INTEGER): boolean {
   const row = getDb()
-    .prepare(`SELECT 1 AS ok FROM cleanup_warnings WHERE zalo_user_id = @id`)
-    .get({ id: zaloUserId }) as { ok: number } | undefined;
+    .prepare(`SELECT 1 AS ok FROM cleanup_warnings WHERE zalo_user_id = @id AND first_warned_at < @before`)
+    .get({ id: zaloUserId, before }) as { ok: number } | undefined;
   return row !== undefined;
 }
 

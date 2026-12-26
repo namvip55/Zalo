@@ -9,8 +9,7 @@ import {
   listScanRuns,
   getState,
 } from "@/lib/db";
-import { readConfig } from "@/lib/config";
-import { CONFIG_DEFAULTS } from "@/lib/config-meta";
+import { readConfig, readDefaults } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
 
@@ -41,8 +40,9 @@ export default function DashboardPage() {
   const roles = countByRole();
   const interactions = countInteractions();
   const cfg = readConfig();
-  const target = cfg.targetMemberCount ?? CONFIG_DEFAULTS.targetMemberCount;
-  const warmupDays = cfg.warmupDays ?? CONFIG_DEFAULTS.warmupDays;
+  const defaults = readDefaults();
+  const target = cfg.targetMemberCount ?? defaults.targetMemberCount;
+  const warmupDays = cfg.warmupDays ?? defaults.warmupDays;
   const warmup = warmupInfo(warmupDays);
   const overTarget = Math.max(0, total - target);
   const runs = listScanRuns(5);

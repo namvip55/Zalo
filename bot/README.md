@@ -20,9 +20,9 @@ Thu thập dữ liệu (chưa kick — kick là Milestone 2):
 
 - `cleanup-warn`: sync member rồi cảnh báo ngày 25. Mặc định `DRY_RUN=1` chỉ in nội dung, không gửi vào group.
 - `monthly-cleanup`: sync member, kiểm tra warmup/kỳ đầu, lọc owner/admin/VIP/người mới, xếp hạng ít tương tác nhất, áp ân hạn 0 tương tác lần đầu, rồi lập kế hoạch xoá.
-- Khi `DRY_RUN=1`, command chỉ ghi `scan_runs` và in danh sách.
+- Khi `DRY_RUN=1`, bot đồng bộ và ghi kế hoạch thử, giữ nguyên kỳ đầu và ân hạn. Chạy lại trong cùng tháng không làm mất ân hạn.
 - Khi `DRY_RUN=0` và có `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`, command gửi danh sách qua Telegram để admin bấm Duyệt/Huỷ.
-- `telegram-poll`: xử lý nút Duyệt/Huỷ, timeout tự động sau 48h (tính từ lúc gửi duyệt), và `/retry` nếu kick lỗi giữa chừng.
+- `telegram-poll`: xử lý nút Duyệt/Huỷ, tự huỷ sau 48 giờ nếu chưa duyệt (tính từ lúc gửi thành công), và `/retry` nếu kick lỗi giữa chừng.
 - **Bắt buộc có Telegram mới kick:** nếu chưa cấu hình `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`, `monthly-cleanup` chỉ lập danh sách rồi dừng (KHÔNG kick — phải qua bước duyệt).
 - **Khóa chống kick chồng:** chỉ 1 tiến trình kick chạy cho 1 kỳ dù `telegram-poll` cron mỗi phút.
 
@@ -48,7 +48,7 @@ Tất cả lệnh chạy bằng **1 tài khoản phụ co-admin** (quét QR 1 l�
 | `npm run import-interactions -- ./data/manual-votes.csv` | Import vote/manual interaction cũ từ CSV/JSON vào DB. |
 | `npm run cleanup-warn` | Cảnh báo ngày 25. Gửi group chỉ khi `DRY_RUN=0` và `SEND_GROUP_WARNINGS=1`. |
 | `npm run monthly-cleanup` | Mùng 3: lập danh sách. Gửi Telegram approval nếu đã cấu hình. |
-| `npm run telegram-poll` | Cron mỗi phút để nhận Duyệt/Huỷ, auto-timeout, `/retry`. |
+| `npm run telegram-poll` | Cron mỗi phút để nhận Duyệt/Huỷ, huỷ khi hết hạn, `/retry`. |
 | `npm run install-cron` | Cài cron tự động cho warning, monthly cleanup, Telegram polling trên VPS. |
 | `npm run setup-vps` | Setup VPS một lần: install, typecheck, PM2 listener, cron jobs. |
 | `npm run typecheck` | `tsc --noEmit`. |
@@ -99,7 +99,8 @@ DRY_RUN=1 npm run monthly-cleanup
 Kick **bắt buộc qua Telegram approval** (an toàn). Điền `TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID`, rồi:
 
 ```bash
-DRY_RUN=0 npm run monthly-cleanup   # lập danh sách + gửi nút Duyệt/Huỷ qua Telegram
+# Đặt DRY_RUN=0 trong bot/.env để cả hai lệnh dùng cùng cấu hình
+npm run monthly-cleanup             # lập danh sách + gửi nút Duyệt/Huỷ qua Telegram
 npm run telegram-poll               # chạy bằng cron mỗi phút để nhận Duyệt/Huỷ/timeout/retry
 ```
 
@@ -149,7 +150,7 @@ npm run setup-vps
 pm2 startup   # copy chạy tiếp command sudo mà pm2 in ra
 ```
 
-Chỉ cần SSH setup các lệnh trên một lần. Sau đó luồng tự động là:
+Cron dùng cấu hình trong .env. Với DRY_RUN=0 và SEND_GROUP_WARNINGS=1, luồng tự động như sau.
 
 1. Listener ghi tương tác liên tục.
 2. Cron `sync-votes` đồng bộ voter trong poll mỗi 6 giờ (backup cho sync trong listener).
@@ -187,5 +188,7 @@ Export nằm trên dashboard web: mở `/messages`, lọc theo ngày/từ khoá/
 ## An toàn
 
 - `.env`, `data/` (session + db) **không bao giờ commit** (đã có trong `.gitignore` ở root).
-- Listener không gọi gửi tin / kick — chỉ ghi tương tác. Kick chỉ xảy ra ở `monthly-cleanup` khi `DRY_RUN=0`.
+- Listener không gọi gửi tin / kick — chỉ ghi tương tác. Chỉ `telegram-poll` xoá thành viên sau khi duyệt, với `DRY_RUN=0`.
+- Trước mỗi lần xoá, bot kiểm tra lại nhóm, vai trò, VIP, người mới và mục tiêu. Dữ liệu thiếu hoặc file VIP lỗi sẽ dừng thao tác. Sau khi sửa lỗi và đăng nhập lại nếu cần, dùng `/retry` cho kỳ đã duyệt.
+- Khi cập nhật từ cron cũ, chạy lại `npm run install-cron` để bỏ ghi đè DRY_RUN. Kế hoạch cũ thiếu bằng chứng duyệt phải được lập lại.
 - Mọi lời gọi Zalo đi qua `src/zalo/client.ts` (1 chỗ) — dễ kiểm soát + vá khi zca-js đổi.

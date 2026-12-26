@@ -15,17 +15,19 @@ export interface VipEntry {
   note?: string;
 }
 
-export function readVip(): VipEntry[] {
+export function readVip(): VipEntry[] | null {
   if (!fs.existsSync(VIP_PATH)) return [];
   try {
     const raw = JSON.parse(fs.readFileSync(VIP_PATH, "utf8")) as unknown;
-    if (!Array.isArray(raw)) return [];
+    if (!Array.isArray(raw) || raw.length > 100) return null;
     return raw
       .map((x) => (typeof x === "string" ? { id: x } : (x as VipEntry)))
-      .filter((x) => typeof x?.id === "string" && x.id.trim() !== "")
-      .map((x) => ({ id: String(x.id).trim(), note: x.note ? String(x.note) : undefined }));
+      .map((x) => {
+        if (typeof x?.id !== "string" || !x.id.trim()) throw new Error("ID VIP không hợp lệ.");
+        return { id: x.id.trim(), note: x.note ? String(x.note) : undefined };
+      });
   } catch {
-    return [];
+    return null;
   }
 }
 

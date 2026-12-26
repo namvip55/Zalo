@@ -47,6 +47,7 @@ _templates/
 .continue/
 .windsurf/
 .aider*
+.agents/
 CLAUDE.md
 
 # Python / personal-bot

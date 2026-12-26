@@ -8,6 +8,8 @@ import {
   createScanRun,
   finishScanRun,
   getBotState,
+  getDb,
+  getMember,
   getLatestScanRunByStatus,
   getMemberStats,
   getScanRun,
@@ -25,13 +27,14 @@ import {
   type MemberStats,
   type ScanRunRow,
 } from "../db/index.js";
-import { login, getGroupSnapshot, removeGroupMember, sendGroupText, sleep } from "../zalo/client.js";
+import { login, getGroupRoster, getGroupSnapshot, removeGroupMember, sendGroupText, sleep } from "../zalo/client.js";
 import {
   answerCallbackQuery,
   editTelegramMessage,
   pollTelegramUpdates,
   sendApprovalMessage,
   sendTelegramText,
+  type TelegramUpdate,
 } from "../telegram.js";
 import {
   ensureWarmupStarted,
@@ -42,11 +45,8 @@ import {
 } from "../warmup.js";
 
 /**
- * Milestone 2 — cleanup theo kỳ.
- *
- * Lệnh này cố tình chạy được bằng CLI/cron trước khi có Telegram approval:
- *   - `monthly-cleanup` tính danh sách và kick nếu DRY_RUN=0.
- *   - Khi DRY_RUN=1 chỉ in danh sách + ghi scan_run, không gọi remove.
+ * Chỉ lập kế hoạch. telegram-poll thực thi sau khi nhận đúng nút Duyệt.
+ * DRY_RUN không tiêu hao kỳ đầu hoặc lượt ân hạn.
  *
  * Rule ranking: interaction_count ASC, last_interaction ASC (NULL = chưa từng tương tác,
  * đứng trước). 0 tương tác lần đầu lọt top-kick được ghi ân hạn, chưa xoá kỳ đó.
@@ -54,11 +54,6 @@ import {
 
 interface CleanupCandidate extends MemberStats {
   reason: string;
-}
-
-interface VipEntry {
-  id: string;
-  note?: string;
 }
 
 function fmtTs(ts: number | null): string {
@@ -74,30 +69,23 @@ function cycleStartMs(now: number): number {
   return new Date(d.getFullYear(), d.getMonth(), 1, 0, 0, 0, 0).getTime();
 }
 
-function loadVipIds(): Set<string> {
+function loadVipIds(allowCreate = false): Set<string> {
   const p = config.vipListPath;
-  if (!fs.existsSync(p)) {
+  if (allowCreate && !getBotState("vip_initialized") && !fs.existsSync(p)) {
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, "[]\n", "utf8");
-    return new Set();
+    fs.writeFileSync(p, "[]\n", { flag: "wx" });
   }
-  // Catch lỗi đọc/parse (vd web đang ghi dở, JSON hỏng) → coi như VIP rỗng + cảnh báo,
-  // KHÔNG crash cả kỳ cleanup. An toàn: thà bỏ sót VIP còn hơn dừng giữa chừng.
-  let raw: unknown;
-  try {
-    raw = JSON.parse(fs.readFileSync(p, "utf8"));
-  } catch (e) {
-    console.warn(`[monthly-cleanup] Không đọc được VIP list (${String(e)}) — coi như rỗng kỳ này.`);
-    return new Set();
+  // Không coi danh sách lỗi hoặc bị mất trong lúc chờ duyệt là danh sách rỗng.
+  const raw: unknown = JSON.parse(fs.readFileSync(p, "utf8"));
+  if (!Array.isArray(raw) || raw.length > 100) throw new Error("Danh sách VIP không hợp lệ.");
+  const ids = new Set<string>();
+  for (const entry of raw) {
+    const id = typeof entry === "string" ? entry : entry?.id;
+    if (typeof id !== "string" || !id.trim()) throw new Error("ID VIP không hợp lệ.");
+    ids.add(id.trim());
   }
-  const entries: VipEntry[] = Array.isArray(raw)
-    ? raw.map((x) => (typeof x === "string" ? { id: x } : (x as VipEntry)))
-    : [];
-  const ids = entries.map((x) => String(x.id ?? "").trim()).filter(Boolean);
-  if (ids.length > 100) {
-    throw new Error(`VIP list vượt giới hạn 100 người (${ids.length}) ở ${p}`);
-  }
-  return new Set(ids);
+  if (allowCreate) setBotState("vip_initialized", "1", Date.now());
+  return ids;
 }
 
 function buildCandidates(stats: MemberStats[], vipIds: Set<string>, now: number): CleanupCandidate[] {
@@ -224,8 +212,15 @@ export async function runMonthlyCleanup(): Promise<void> {
     return;
   }
 
-  if (!isFirstCycleSkipped()) {
-    markFirstCycleSkipped(now);
+  const live = !config.dryRun && isTelegramEnabled();
+  const cycle = cycleStartMs(now);
+  if (!isFirstCycleSkipped() || getBotState("first_cycle_month") === String(cycle)) {
+    if (live) {
+      getDb().transaction(() => {
+        markFirstCycleSkipped(now);
+        setBotState("first_cycle_month", String(cycle), now);
+      })();
+    }
     const note = "Kỳ đầu tiên sau warmup: bỏ qua kick, chỉ ghi nhận dữ liệu.";
     finishScanRun({ id: runId, finishedAt: Date.now(), status: "skipped", memberCount, note });
     console.log(`[monthly-cleanup] ${note}`);
@@ -241,7 +236,15 @@ export async function runMonthlyCleanup(): Promise<void> {
     return;
   }
 
-  const vipIds = loadVipIds();
+  let vipIds: Set<string>;
+  try {
+    vipIds = loadVipIds(true);
+  } catch (e) {
+    const note = "Không đọc được danh sách VIP. Dừng lập kế hoạch.";
+    finishScanRun({ id: runId, finishedAt: Date.now(), status: "skipped", note });
+    await maybeSendTelegram("⚠️ " + note).catch(console.warn);
+    throw e;
+  }
   const candidates = buildCandidates(getMemberStats(), vipIds, now);
   const needToRemove = Math.min(memberCount - runtimeConfig.targetMemberCount, runtimeConfig.maxKicksPerRun);
   const top = candidates.slice(0, needToRemove);
@@ -249,8 +252,7 @@ export async function runMonthlyCleanup(): Promise<void> {
   const plan: CleanupCandidate[] = [];
 
   for (const c of top) {
-    if (c.interaction_count === 0 && !hasCleanupWarning(c.zalo_user_id)) {
-      upsertCleanupWarning({ zaloUserId: c.zalo_user_id, scanRunId: runId, now });
+    if (c.interaction_count === 0 && !hasCleanupWarning(c.zalo_user_id, cycle)) {
       grace.push(c);
       continue;
     }
@@ -260,7 +262,7 @@ export async function runMonthlyCleanup(): Promise<void> {
   finishScanRun({
     id: runId,
     finishedAt: Date.now(),
-    status: config.dryRun || !isTelegramEnabled() ? "planned" : "pending_approval",
+    status: "planned",
     memberCount,
     plannedKicks: plan.length,
     actualKicks: 0,
@@ -285,7 +287,16 @@ export async function runMonthlyCleanup(): Promise<void> {
   printList("Ân hạn kỳ này", grace);
   printList(config.dryRun ? "DRY-RUN danh sách sẽ xoá" : "Danh sách xoá", plan);
 
+  function commitGrace() {
+    for (const c of grace) {
+      if (!hasCleanupWarning(c.zalo_user_id)) {
+        upsertCleanupWarning({ zaloUserId: c.zalo_user_id, scanRunId: runId, now });
+      }
+    }
+  }
+
   if (config.dryRun || plan.length === 0) {
+    if (live) getDb().transaction(commitGrace)();
     console.log("[monthly-cleanup] DRY_RUN=1 hoặc không có ai để xoá, dừng trước khi gọi Zalo remove.");
     return;
   }
@@ -300,12 +311,27 @@ export async function runMonthlyCleanup(): Promise<void> {
     return;
   }
 
-  await sendApprovalMessage({
-    scanRunId: runId,
-    text: buildApprovalText(runId, memberCount, plan, grace.length),
-  });
-  // Mốc gửi duyệt — timeout 48h tính TỪ ĐÂY (không phải lúc tạo scan run).
-  setBotState(approvalSentKey(runId), String(Date.now()), Date.now());
+  let messageId: number;
+  try {
+    messageId = await sendApprovalMessage({
+      scanRunId: runId,
+      text: buildApprovalText(runId, memberCount, plan, grace.length),
+    });
+  } catch (e) {
+    finishScanRun({
+      id: runId, finishedAt: Date.now(), status: "planned",
+      note: "Telegram chưa xác nhận gửi yêu cầu duyệt. Cần lập lại kế hoạch.",
+    });
+    throw e;
+  }
+  const sentAt = Date.now();
+  getDb().transaction(() => {
+    commitGrace();
+    setBotState(approvalSentKey(runId), String(sentAt), sentAt);
+    setBotState("approval_message:" + runId, String(messageId), sentAt);
+    setBotState("approval_group:" + runId, config.groupId, sentAt);
+    finishScanRun({ id: runId, finishedAt: sentAt, status: "pending_approval" });
+  })();
   console.log("[monthly-cleanup] Đã gửi danh sách duyệt qua Telegram, chờ approve/cancel/timeout.");
 }
 
@@ -319,100 +345,62 @@ export async function runTelegramPoll(): Promise<void> {
   }
 
   const now = Date.now();
-  const updates = await pollTelegramUpdates(now);
-  console.log(`[telegram-poll] Đã kết nối Telegram OK. Nhận ${updates.length} update mới.`);
-
-  for (const u of updates) {
-    if (u.callbackData?.startsWith("cleanup:")) {
-      const [, action, idRaw] = u.callbackData.split(":");
-      const scanRunId = Number(idRaw);
-      if (!Number.isInteger(scanRunId)) continue;
-
-      if (action === "cancel") {
-        const run = getScanRun(scanRunId);
-        if (!run || run.status !== "pending_approval") {
-          if (u.callbackQueryId) await answerCallbackQuery(u.callbackQueryId, "Kỳ này không còn chờ duyệt.");
-          if (u.chatId && u.messageId) {
-            await editTelegramMessage({
-              chatId: u.chatId,
-              messageId: u.messageId,
-              text: `Kỳ dọn dẹp #${scanRunId} không còn chờ duyệt (status: ${run?.status ?? "không tồn tại"}).`,
-            });
-          }
-          continue;
-        }
-        markCleanupPlanItemsForRun({
-          scanRunId,
-          fromStatus: "planned",
-          toStatus: "skipped",
-          error: "Admin huỷ qua Telegram.",
-          now: Date.now(),
-        });
-        finishScanRun({
-          id: scanRunId,
-          finishedAt: Date.now(),
-          status: "cancelled",
-          actualKicks: 0,
-          note: "Admin huỷ qua Telegram.",
-        });
-        if (u.callbackQueryId) await answerCallbackQuery(u.callbackQueryId, "Đã huỷ kỳ dọn dẹp.");
-        if (u.chatId && u.messageId) {
-          await editTelegramMessage({
-            chatId: u.chatId,
-            messageId: u.messageId,
-            text: `Đã huỷ kỳ dọn dẹp #${scanRunId}. Không có thành viên nào bị xoá.`,
-          });
-        }
-        await sendTelegramText(`🚫 Đã huỷ kỳ dọn dẹp #${scanRunId}. Không có thành viên nào bị xoá.`);
+  const pending = getDb().prepare("SELECT * FROM scan_runs WHERE status = 'pending_approval'").all() as ScanRunRow[];
+  for (const run of pending) {
+    if (isApprovalTimedOut(run, now)) {
+      const note = "Hết hạn hoặc thiếu xác nhận gửi duyệt. Không xoá thành viên.";
+      if (cancelPending(run.id, note)) {
+        await maybeSendTelegram("Đã huỷ kỳ #" + run.id + ". " + note).catch(console.warn);
       }
-
-      if (action === "approve") {
-        const run = getScanRun(scanRunId);
-        if (!run || run.status !== "pending_approval") {
-          if (u.callbackQueryId) await answerCallbackQuery(u.callbackQueryId, "Kỳ này không còn chờ duyệt.");
-          if (u.chatId && u.messageId) {
-            await editTelegramMessage({
-              chatId: u.chatId,
-              messageId: u.messageId,
-              text: `Kỳ dọn dẹp #${scanRunId} không còn chờ duyệt (status: ${run?.status ?? "không tồn tại"}).`,
-            });
-          }
-          continue;
-        }
-        if (u.callbackQueryId) await answerCallbackQuery(u.callbackQueryId, "Đã duyệt, bắt đầu xử lý.");
-        if (u.chatId && u.messageId) {
-          await editTelegramMessage({
-            chatId: u.chatId,
-            messageId: u.messageId,
-            text: `Đã duyệt kỳ dọn dẹp #${scanRunId}. Bot đang xử lý xoá thành viên.`,
-          });
-        }
-        await executeScanRun(scanRunId, "telegram-approve");
-      }
-    }
-
-    if (u.messageText?.trim() === "/retry") {
-      // CHỈ retry kỳ 'failed' (KHÔNG đụng 'kicking' đang chạy — tránh kick chồng).
-      const failed = getLatestScanRunByStatus(["failed"]);
-      if (!failed) {
-        await sendTelegramText("ℹ️ Không có kỳ dọn dẹp lỗi để retry.");
-        continue;
-      }
-      await sendTelegramText(`🔁 Retry kỳ dọn dẹp #${failed.id}.`);
-      await executeScanRun(failed.id, "telegram-retry");
     }
   }
 
-  const pending = getLatestScanRunByStatus(["pending_approval"]);
-  if (pending && isApprovalTimedOut(pending, now)) {
-    await sendTelegramText(
-      `⏰ Kỳ dọn dẹp #${pending.id} quá ${runtimeConfig.approvalTimeoutHours}h chưa phản hồi, tự động tiến hành.`,
-    );
-    await executeScanRun(pending.id, "telegram-timeout");
-  } else if (pending) {
-    console.log(`[telegram-poll] Kỳ #${pending.id} đang chờ duyệt (chưa tới hạn timeout).`);
-  } else {
-    console.log("[telegram-poll] Không có kỳ nào chờ duyệt. Xong.");
+  const updates = await pollTelegramUpdates(now);
+  for (const u of updates) {
+    const match = /^cleanup:(approve|cancel):(\d+)$/.exec(u.callbackData ?? "");
+    if (match && u.callbackQueryId && u.chatId && u.messageId) {
+      const id = Number(match[2]);
+      const run = getScanRun(id);
+      if (run?.status !== "pending_approval" || isApprovalTimedOut(run, Date.now())
+          || getBotState("approval_message:" + id) !== String(u.messageId)) {
+        await answerCallbackQuery(u.callbackQueryId, "Yêu cầu không hợp lệ hoặc đã hết hạn.").catch(console.warn);
+        continue;
+      }
+      if (match[1] === "cancel") {
+        if (cancelPending(id, "Admin huỷ qua Telegram.")) {
+          await acknowledge(u, "Đã huỷ kỳ dọn dẹp #" + id);
+        }
+      } else if (config.dryRun) {
+        await answerCallbackQuery(u.callbackQueryId, "DRY_RUN=1. Không xoá thành viên.").catch(console.warn);
+      } else {
+        await executeScanRun(id, false, () => acknowledge(u, "Đã duyệt kỳ dọn dẹp #" + id));
+      }
+    } else if (u.messageText?.trim() === "/retry") {
+      const failed = getLatestScanRunByStatus(["failed"]);
+      if (!failed || getBotState("approved:" + failed.id) !== config.groupId || config.dryRun) {
+        await sendTelegramText("Không có kỳ đã duyệt được phép chạy lại hoặc DRY_RUN đang bật.");
+        continue;
+      }
+      await executeScanRun(failed.id, true);
+    }
+  }
+}
+
+function cancelPending(id: number, note: string): boolean {
+  return getDb().transaction(() => {
+    if (getScanRun(id)?.status !== "pending_approval") return false;
+    const now = Date.now();
+    markCleanupPlanItemsForRun({ scanRunId: id, fromStatus: "planned", toStatus: "skipped", error: note, now });
+    finishScanRun({ id, finishedAt: now, status: "cancelled", actualKicks: 0, note });
+    return true;
+  }).immediate();
+}
+
+async function acknowledge(u: TelegramUpdate, text: string) {
+  // Callback có thể đã quá hạn do cron chạy mỗi phút. Trạng thái DB là quyết định cuối.
+  if (u.callbackQueryId) await answerCallbackQuery(u.callbackQueryId, text).catch(console.warn);
+  if (u.chatId && u.messageId) {
+    await editTelegramMessage({ chatId: u.chatId, messageId: u.messageId, text }).catch(console.warn);
   }
 }
 
@@ -422,100 +410,105 @@ const KICK_LOCK_KEY = "cleanup_kick_lock";
  *  Phải > thời gian 1 batch kick: 50 người × 2 phút = 100 phút → đặt 3 giờ cho an toàn. */
 const KICK_LOCK_STALE_MS = 3 * 60 * 60 * 1000;
 
-async function executeScanRun(scanRunId: number, reason: string): Promise<void> {
-  const run = getScanRun(scanRunId);
-  // CHỈ chạy từ trạng thái chưa-kick. Bỏ 'kicking' khỏi danh sách: một kỳ đang kick
-  // KHÔNG được phép execute lại (chống kick chồng). 'failed' để cho /retry.
-  if (!run || !["pending_approval", "planned", "failed"].includes(run.status)) {
-    console.log(`[monthly-cleanup] Kỳ #${scanRunId} status='${run?.status}' — không execute (đang chạy hoặc đã xong).`);
-    return;
-  }
-
-  // Khóa: nếu đã có tiến trình kick khác đang chạy → bỏ qua lần này (cron sẽ thử lại sau).
+async function executeScanRun(scanRunId: number, retry: boolean, onApproved?: () => Promise<void>): Promise<void> {
+  if (config.dryRun || !config.groupId || !isTelegramEnabled()) return;
   if (!acquireLock(KICK_LOCK_KEY, Date.now(), KICK_LOCK_STALE_MS)) {
-    console.log("[monthly-cleanup] Đang có tiến trình kick khác chạy — bỏ qua lần này (chống kick chồng).");
+    await sendTelegramText("Một kỳ khác đang chạy. Vui lòng duyệt lại sau.");
     return;
   }
 
   try {
-    const rows = listCleanupPlanItems(scanRunId).filter((x) => x.status !== "removed");
-    if (rows.length === 0) {
-      finishScanRun({
-        id: scanRunId,
-        finishedAt: Date.now(),
-        status: "done",
-        actualKicks: 0,
-        note: `Không còn plan item để xoá (${reason}).`,
-      });
-      await maybeSendTelegram("✅ Không còn thành viên nào cần xoá.");
-      return;
-    }
+    const run = getDb().transaction(() => {
+      const current = getScanRun(scanRunId);
+      const now = Date.now();
+      if (!current || getBotState("approval_group:" + scanRunId) !== config.groupId) return;
+      if (retry) {
+        if (current.status !== "failed" || getBotState("approved:" + scanRunId) !== config.groupId) return;
+      } else {
+        if (current.status !== "pending_approval" || isApprovalTimedOut(current, now)) return;
+        setBotState("approved:" + scanRunId, config.groupId, now);
+      }
+      finishScanRun({ id: scanRunId, finishedAt: now, status: "kicking", note: retry ? "Đang thử lại" : "Đã duyệt" });
+      return current;
+    }).immediate();
+    if (!run) return;
 
-    finishScanRun({
-      id: scanRunId,
-      finishedAt: Date.now(),
-      status: "kicking",
-      plannedKicks: rows.length,
-      note: `Bắt đầu kick (${reason}).`,
-    });
-
-    const api = await login();
-    let actual = 0;
-    const removedNames: string[] = [];
+    let actual = run.actual_kicks ?? 0;
+    let currentItemId: number | undefined;
     try {
+      await onApproved?.();
+      const items = listCleanupPlanItems(scanRunId);
+      const rows = items.filter((x) => x.status === "planned" || x.status === "failed");
+      actual = items.filter((x) => x.status === "removed").length;
+      const api = await login({ allowQr: false });
+      let throttle = false;
       for (const c of rows) {
+        if (throttle) await sleep(runtimeConfig.kickThrottleMs);
+        throttle = false;
+        currentItemId = c.id;
+        const roster = await getGroupRoster(api, config.groupId);
+        const member = roster.members.find((m) => m.id === c.zalo_user_id);
+        const local = getMember(c.zalo_user_id);
+        const vip = loadVipIds();
+        const target = Math.max(run.target_count, runtimeConfig.targetMemberCount);
+        const now = Date.now();
+        if (config.dryRun) throw new Error("DRY_RUN đang bật.");
+        if (roster.totalMember <= target || actual >= runtimeConfig.maxKicksPerRun) {
+          for (const fromStatus of ["planned", "failed"] as const) {
+            markCleanupPlanItemsForRun({
+              scanRunId, fromStatus, toStatus: "skipped", error: "Đã đạt mục tiêu hoặc trần xoá.", now,
+            });
+          }
+          break;
+        }
+        let reason = "";
+        if (!member || member.role !== "member" || vip.has(c.zalo_user_id)) {
+          reason = "Đã rời nhóm, là quản trị viên hoặc VIP.";
+        } else if (!local?.is_active || local.role !== "member" ||
+            (local.joined_at ?? 0) >= cycleStartMs(run.started_at)) {
+          reason = "Thành viên đã thay đổi trạng thái hoặc mới tham gia lại.";
+        }
+        if (reason) {
+          markCleanupPlanItem({ id: c.id, status: "skipped", error: reason, now });
+          currentItemId = undefined;
+          continue;
+        }
+
         await removeGroupMember(api, config.groupId, c.zalo_user_id);
         const removedAt = Date.now();
-        recordRemoval({
-          scanRunId,
-          zaloUserId: c.zalo_user_id,
-          displayName: c.display_name,
-          interactionCount: c.interaction_count,
-          lastInteraction: c.last_interaction,
-          removedAt,
-        });
-        markMemberLeft(c.zalo_user_id, removedAt);
-        markCleanupPlanItem({ id: c.id, status: "removed", now: removedAt });
-        actual += 1;
-        removedNames.push(`${c.display_name || c.zalo_user_id} (${c.interaction_count})`);
-        console.log(`[monthly-cleanup] Đã xoá ${actual}/${rows.length}: ${c.display_name} (${c.zalo_user_id})`);
-        // Giữ lock "tươi" trong lúc kick dài để không bị coi là stale.
-        setBotState(KICK_LOCK_KEY, String(Date.now()), Date.now());
-        if (actual < rows.length) await sleep(runtimeConfig.kickThrottleMs);
+        getDb().transaction(() => {
+          recordRemoval({
+            scanRunId, zaloUserId: c.zalo_user_id, displayName: c.display_name,
+            interactionCount: c.interaction_count, lastInteraction: c.last_interaction, removedAt,
+          });
+          markMemberLeft(c.zalo_user_id, removedAt);
+          markCleanupPlanItem({ id: c.id, status: "removed", now: removedAt });
+          setBotState(KICK_LOCK_KEY, String(removedAt), removedAt);
+        })();
+        currentItemId = undefined;
+        actual++;
+        throttle = true;
       }
     } catch (e) {
-      const failed = rows[actual];
-      if (failed) {
-        markCleanupPlanItem({ id: failed.id, status: "failed", error: String(e), now: Date.now() });
+      const now = Date.now();
+      const note = "Đã xoá " + actual + " thành viên. Lỗi: " + String(e);
+      finishScanRun({ id: scanRunId, finishedAt: now, status: "failed", actualKicks: actual, note });
+      if (currentItemId !== undefined) {
+        markCleanupPlanItem({ id: currentItemId, status: "failed", error: String(e), now });
       }
-      const note = `E-cleanup-001: đã xoá ${actual}/${rows.length}, lỗi: ${String(e)}`;
-      finishScanRun({
-        id: scanRunId,
-        finishedAt: Date.now(),
-        status: "failed",
-        memberCount: countActiveMembers(),
-        plannedKicks: rows.length,
-        actualKicks: actual,
-        note,
-      });
-      await maybeSendTelegram(`❌ ${note}\nReply /retry để tiếp tục.`);
-      throw new Error(note);
+      await maybeSendTelegram("❌ " + note + "\nGửi /retry để tiếp tục.");
+      throw e;
     }
-
+    const note = "Đã xoá " + actual + "/" + run.planned_kicks + " thành viên trong kế hoạch #" + scanRunId + ".";
     finishScanRun({
-      id: scanRunId,
-      finishedAt: Date.now(),
-      status: "done",
-      memberCount: countActiveMembers(),
-      plannedKicks: rows.length,
-      actualKicks: actual,
-      note: `Đã xoá ${actual} thành viên.`,
+      id: scanRunId, finishedAt: Date.now(), status: "done",
+      memberCount: countActiveMembers(), actualKicks: actual, note,
     });
-    console.log(`[monthly-cleanup] Hoàn tất. Đã xoá ${actual} thành viên.`);
-    await maybeSendTelegram(
-      `✅ Đã xoá ${actual} thành viên. Nhóm hiện còn ${countActiveMembers()} thành viên.\n` +
-        removedNames.slice(0, 30).map((x, i) => `${i + 1}. ${x}`).join("\n"),
-    );
+    const names = listCleanupPlanItems(scanRunId)
+      .filter((item) => item.status === "removed")
+      .slice(0, 30)
+      .map((item, i) => (i + 1) + ". " + (item.display_name || item.zalo_user_id) + " (" + item.interaction_count + ")");
+    await maybeSendTelegram(["✅ " + note, ...names].join("\n"));
   } finally {
     releaseLock(KICK_LOCK_KEY);
   }
@@ -541,7 +534,6 @@ function buildApprovalText(
   graceCount: number,
 ): string {
   const rows = plan
-    .slice(0, 40)
     .map(
       (x, i) =>
         `${i + 1}. ${x.display_name || x.zalo_user_id} | tương tác=${x.interaction_count} | ` +
@@ -553,7 +545,7 @@ function buildApprovalText(
     `để đưa nhóm về ${runtimeConfig.targetMemberCount}.\n` +
     `Hiện có: ${memberCount}. Ân hạn kỳ này: ${graceCount}.\n` +
     `Bấm Duyệt để tiến hành, Huỷ để bỏ qua. Không phản hồi trong ` +
-    `${runtimeConfig.approvalTimeoutHours}h sẽ tự động tiến hành.\n\n${rows}`
+    `${runtimeConfig.approvalTimeoutHours}h sẽ tự huỷ.\n\n${rows}`
   );
 }
 
@@ -565,12 +557,13 @@ function approvalSentKey(scanRunId: number): string {
 function isApprovalTimedOut(run: ScanRunRow, now: number): boolean {
   const timeoutMs = runtimeConfig.approvalTimeoutHours * 60 * 60 * 1000;
   const sentRaw = getBotState(approvalSentKey(run.id));
-  // Mốc bắt đầu đếm timeout = lúc gửi duyệt; fallback started_at nếu thiếu (an toàn).
-  const baseline = sentRaw && Number.isFinite(Number(sentRaw)) ? Number(sentRaw) : run.started_at;
-  return now - baseline >= timeoutMs;
+  const sent = Number(sentRaw);
+  return !Number.isSafeInteger(sent) || sent < run.started_at || sent > now ||
+    !getBotState("approval_message:" + run.id) ||
+    getBotState("approval_group:" + run.id) !== config.groupId || now - sent >= timeoutMs;
 }
 
 async function maybeSendTelegram(text: string): Promise<void> {
-  if (!isTelegramEnabled()) return;
+  if (!isTelegramEnabled() || config.dryRun) return;
   await sendTelegramText(text);
 }

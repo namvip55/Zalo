@@ -1,4 +1,4 @@
-import { config } from "../config.js";
+import { runtimeConfig } from "../runtime-config.js";
 import { login, listGroups } from "../zalo/client.js";
 
 /**
@@ -9,7 +9,7 @@ export async function runListGroups(): Promise<void> {
   console.log("[list-groups] Đăng nhập (co-admin) để liệt kê group. Quét QR nếu chưa có session.");
   const api = await login();
 
-  const groups = await listGroups(api, config.zaloThrottleMs);
+  const groups = await listGroups(api, runtimeConfig.zaloThrottleMs);
   if (groups.length === 0) {
     console.log("[list-groups] Không thấy group nào (hoặc API trả rỗng).");
     return;

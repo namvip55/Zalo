@@ -1,3 +1,4 @@
+import { runtimeConfig } from "../runtime-config.js";
 import fs from "node:fs";
 import path from "node:path";
 import { Zalo, LoginQRCallbackEventType } from "zca-js";
@@ -116,7 +117,7 @@ export function writeLoginReadyStatus(): void {
  * Đăng nhập, ƯU TIÊN tái dùng session đã lưu (KHÔNG login lặp — login dồn dập dễ bị
  * khoá tài khoản). Chỉ hiện QR khi chưa có session hoặc session hỏng.
  */
-export async function login(): Promise<ZaloApi> {
+export async function login({ allowQr = true } = {}): Promise<ZaloApi> {
   const zalo = new Zalo({ selfListen: config.zaloSelfListen });
   const saved = loadCredentials();
 
@@ -131,10 +132,12 @@ export async function login(): Promise<ZaloApi> {
       writeLoginStatus("logged_in");
       return api;
     } catch (e) {
+      if (!allowQr) throw e;
       console.warn(`[zalo] Session không dùng được, cần quét lại QR. (${String(e)})`);
     }
   }
 
+  if (!allowQr) throw new Error("Cần đăng nhập lại Zalo trên dashboard trước khi thử lại.");
   const qrPath = path.join(config.sessionDir, "qr.png");
   fs.mkdirSync(config.sessionDir, { recursive: true });
   console.log("[zalo] Đăng nhập — đang tạo mã QR...");
@@ -219,71 +222,63 @@ function roleOf(id: string, creatorId: string, adminIds: string[]): GroupMemberL
   return "member";
 }
 
-/**
- * Lấy snapshot thành viên group + phân loại role (owner/admin/member). READ-ONLY.
- *
- * Với nhóm/community lớn (đã verify trên group thật 998 người), getGroupInfo trả
- * `currentMems`/`memberIds` RỖNG nhưng có `memVerList` = ["<id>_<ver>", ...] đủ mọi
- * thành viên. Nên: tách id từ memVerList → getGroupMembersInfo theo lô (throttle) để
- * lấy tên. Role ghép từ creatorId + adminIds của getGroupInfo (profile không có role).
- * Fallback currentMems nếu phiên bản/nhóm nhỏ có sẵn.
- */
+/** Đọc danh sách ID và quyền từ một lần gọi, không phụ thuộc API hồ sơ. */
+export async function getGroupRoster(api: ZaloApi, groupId: string): Promise<GroupSnapshot> {
+  if (!groupId) throw new Error("Thiếu GROUP_ID.");
+  const info = await api.getGroupInfo(groupId);
+  const g = info?.gridInfoMap?.[groupId] ?? info?.[groupId] ?? info;
+  const totalMember = Number(g?.totalMember);
+  const creatorId = String(g?.creatorId ?? "").trim();
+  if ((g?.groupId && String(g.groupId) !== groupId) || !creatorId || !Array.isArray(g?.adminIds)
+      || !Number.isSafeInteger(totalMember) || totalMember <= 0) {
+    throw new Error("Thiếu thông tin nhóm, số lượng hoặc quyền quản trị. Dừng đồng bộ.");
+  }
+  const adminIds = g.adminIds.map(String);
+  const profiles = new Map<string, string>();
+  for (const m of Array.isArray(g.currentMems) ? g.currentMems : []) {
+    const id = String(m?.id ?? "").trim();
+    if (id) profiles.set(id, String(m.dName || m.zaloName || ""));
+  }
+  const candidates = [
+    Array.from(profiles.keys()),
+    Array.isArray(g.memVerList) ? g.memVerList.map((v: unknown) => String(v ?? "").split("_")[0]) : [],
+    Array.isArray(g.memberIds) ? g.memberIds.map((v: unknown) => String(v ?? "")) : [],
+  ];
+  const ids: string[] | undefined = candidates.find((list: string[]) =>
+    list.length === totalMember && new Set(list).size === totalMember &&
+    list.every((id) => id.trim() !== "") && list.includes(creatorId));
+  if (!ids) throw new Error("Danh sách thành viên không đầy đủ. Giữ nguyên dữ liệu hiện tại.");
+  return {
+    groupId, name: String(g.name ?? ""), totalMember,
+    members: ids.map((id) => ({
+      id, displayName: profiles.get(id) ?? "", role: roleOf(id, creatorId, adminIds),
+    })),
+  };
+}
+
 export async function getGroupSnapshot(
   api: ZaloApi,
   groupId: string,
-  throttleMs = config.zaloThrottleMs,
+  throttleMs = runtimeConfig.zaloThrottleMs,
 ): Promise<GroupSnapshot> {
-  const info = await api.getGroupInfo(groupId);
-  const g = info?.gridInfoMap?.[groupId] ?? info?.[groupId] ?? info;
-
-  const creatorId: string = g?.creatorId ?? "";
-  const adminIds: string[] = Array.isArray(g?.adminIds) ? g.adminIds : [];
-  const name = String(g?.name ?? "");
-  const totalMember = Number(g?.totalMember ?? 0);
-
-  // Đường nhanh: nếu currentMems có sẵn (nhóm nhỏ) → dùng luôn.
-  const currentMems: any[] = Array.isArray(g?.currentMems) ? g.currentMems : [];
-  if (currentMems.length > 0) {
-    const members = currentMems.map((m) => {
-      const id = String(m?.id ?? "");
-      return { id, displayName: String(m?.dName ?? m?.zaloName ?? ""), role: roleOf(id, creatorId, adminIds) };
-    });
-    return { groupId, name, totalMember: totalMember || members.length, members };
-  }
-
-  // Nhóm lớn: tách id từ memVerList ("<id>_<ver>") rồi lấy profile theo lô.
-  const memVerList: string[] = Array.isArray(g?.memVerList) ? g.memVerList : [];
-  const ids: string[] = memVerList
-    .map((x) => String(x).split("_")[0] ?? "")
-    .filter((id) => id !== "");
-  if (ids.length === 0) {
-    return { groupId, name, totalMember, members: [] };
-  }
-
-  const members: GroupMemberLite[] = [];
-  const BATCH = 50;
-  for (let i = 0; i < ids.length; i += BATCH) {
-    const batch = ids.slice(i, i + BATCH);
-    let resp: any;
+  const snapshot = await getGroupRoster(api, groupId);
+  const missing = snapshot.members.filter((m) => !m.displayName);
+  const batchSize = 50;
+  for (let i = 0; i < missing.length; i += batchSize) {
+    const batch = missing.slice(i, i + batchSize);
     try {
-      resp = await api.getGroupMembersInfo(batch);
+      const resp = await api.getGroupMembersInfo(batch.map((m) => m.id));
+      for (const member of batch) {
+        const p = resp?.profiles?.[member.id];
+        member.displayName = String(p?.displayName || p?.zaloName || "");
+      }
     } catch (e) {
-      console.warn(`[zalo] getGroupMembersInfo lỗi ở lô ${i / BATCH}: ${String(e)}`);
-      continue;
+      // upsertMember giữ tên cũ nếu tên trống. Lỗi tải tên không phải sự kiện rời nhóm.
+      console.warn("[zalo] Không tải được tên thành viên:", String(e));
     }
-    const profiles = resp?.profiles ?? {};
-    for (const id of batch) {
-      const p = profiles[id];
-      members.push({
-        id,
-        displayName: String(p?.displayName ?? p?.zaloName ?? ""),
-        role: roleOf(id, creatorId, adminIds),
-      });
-    }
-    if (i + BATCH < ids.length) await sleep(throttleMs);
+    if (i + batchSize < missing.length) await sleep(throttleMs);
   }
-
-  return { groupId, name, totalMember: totalMember || members.length, members };
+  return snapshot;
 }
 
 export interface GroupBrief {
@@ -419,47 +414,13 @@ export async function sendGroupText(api: ZaloApi, groupId: string, text: string)
   }
 }
 
-/**
- * Xoá 1 member khỏi group. zca-js bản đang cài không expose type definition cho method
- * này, nhưng các runtime/fork thường có một trong các tên dưới. Nếu không có, dừng rõ
- * để user không tưởng bot đã xoá thành công.
- */
+/** zca-js nhận (memberId, groupId). Không thử lại với hai ID đảo ngược khi gặp lỗi. */
 export async function removeGroupMember(api: ZaloApi, groupId: string, memberId: string): Promise<void> {
-  function assertRemoved(resp: unknown, method: string): void {
-    const errorMembers = (resp as { errorMembers?: unknown })?.errorMembers;
-    if (!Array.isArray(errorMembers)) return;
-    if (errorMembers.map(String).includes(memberId)) {
-      throw new Error(`${method} không xoá được member ${memberId} (Zalo trả errorMembers).`);
-    }
+  if (config.dryRun || !memberId || !groupId || groupId !== config.groupId) {
+    throw new Error("Không được phép xoá thành viên với cấu hình hiện tại.");
   }
-
-  const candidates = [
-    "removeUserFromGroup",
-    "removeMemberFromGroup",
-    "removeGroupMember",
-    "kickMemberFromGroup",
-  ];
-
-  for (const name of candidates) {
-    const fn = api?.[name];
-    if (typeof fn !== "function") continue;
-    try {
-      const resp = await fn.call(api, memberId, groupId);
-      assertRemoved(resp, name);
-      return;
-    } catch (firstError) {
-      try {
-        const resp = await fn.call(api, groupId, memberId);
-        assertRemoved(resp, name);
-        return;
-      } catch {
-        throw firstError;
-      }
-    }
+  const resp = await api.removeUserFromGroup(memberId, groupId);
+  if (!Array.isArray(resp?.errorMembers) || resp.errorMembers.length !== 0) {
+    throw new Error("Zalo chưa xác nhận xoá thành viên " + memberId);
   }
-
-  throw new Error(
-    "zca-js runtime không có method xoá member được hỗ trợ " +
-      `(đã thử: ${candidates.join(", ")})`,
-  );
 }

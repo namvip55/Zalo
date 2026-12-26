@@ -206,10 +206,8 @@ Lọc & dedupe:
 ```
 
 Nếu `DRY_RUN=1` **hoặc** `SEND_GROUP_WARNINGS=0` → chỉ in ra, không gửi thật.
-Cron do `install-cron` cài đã override sẵn `DRY_RUN=0 SEND_GROUP_WARNINGS=1` cho
-riêng job này, nên `.env` vẫn có thể để `DRY_RUN=1` an toàn cho thao tác tay.
-
----
+Cron lấy giá trị từ `bot/.env`. Cần cài lại lịch khi nâng cấp để bỏ các dòng ghi đè cũ.
+Chạy thử không tiêu hao kỳ đầu hoặc ân hạn. Kỳ đầu và ân hạn được tính theo tháng.
 
 ## 6. Luồng dọn dẹp + duyệt Telegram (ngày 3)
 
@@ -254,7 +252,7 @@ sau khi duyệt** (telegram-poll mỗi phút).
                           ▼                                       ▼
                   in danh sách, DỪNG          sendApprovalMessage(Telegram)
                   scan_run="planned"          scan_run="pending_approval"
-                                              lưu mốc approval_sent_at (đếm timeout từ đây)
+                                              lưu mã tin, nhóm và mốc approval_sent_at sau khi gửi thành công
 ```
 
 Nếu `DRY_RUN=0` nhưng **chưa cấu hình Telegram** → vẫn lập danh sách (`planned`)
@@ -265,14 +263,14 @@ nhưng **không kick**. Bắt buộc có bước duyệt mới được xoá.
 ```text
  cron mỗi phút ──▶ npm run telegram-poll ──▶ pollTelegramUpdates()
         │
-        ├─ callback "cleanup:approve:<runId>" ──▶ executeScanRun(runId, "telegram-approve")
+        ├─ callback "cleanup:approve:<runId>" ──▶ kiểm tra tin nhắn, nhóm và hạn rồi thực thi
         ├─ callback "cleanup:cancel:<runId>"  ──▶ scan_run="cancelled", plan items="skipped"
-        ├─ message  "/retry"                  ──▶ executeScanRun(<run failed>, "telegram-retry")
+        ├─ message  "/retry"                  ──▶ thử lại kỳ lỗi đã duyệt đúng nhóm
         │
         └─ có run "pending_approval" quá APPROVAL_TIMEOUT_HOURS (mặc định 48h)?
                        │
                        ▼
-              executeScanRun(runId, "telegram-timeout")   ← tự động tiến hành
+              cancelPending(runId)  → huỷ kế hoạch, không xoá thành viên
 ```
 
 `executeScanRun()` — vòng kick thật:
@@ -280,13 +278,14 @@ nhưng **không kick**. Bắt buộc có bước duyệt mới được xoá.
 ```text
  executeScanRun(runId)
    │
-   ├─ run.status ∈ {pending_approval, planned, failed}?  ── không → bỏ qua
+   ├─ đã duyệt hợp lệ và DRY_RUN=0?  ── không → bỏ qua
    │                                                          (đang 'kicking'/đã 'done')
    ├─ acquireLock(KICK_LOCK)  ── lock bị chiếm? → bỏ qua lần này (chống kick CHỒNG)
    │                              (cron mỗi phút có thể gọi đè lên nhau)
    ▼
    scan_run = "kicking"
-   for mỗi member trong plan (status != removed):
+   for mỗi member trong plan (planned hoặc failed):
+        kiểm tra DRY_RUN, VIP, vai trò, ngày tham gia và mục tiêu nhóm
         removeGroupMember(co-admin)  ──▶ Zalo
         recordRemoval + markMemberLeft + plan item="removed"
         refresh lock (giữ "tươi")
@@ -296,7 +295,7 @@ nhưng **không kick**. Bắt buộc có bước duyệt mới được xoá.
    │                    Telegram: "❌ … Reply /retry để tiếp tục"
    ▼
    scan_run = "done"
-   Telegram: "✅ Đã xoá N thành viên. Nhóm còn M."
+   Telegram: "✅ Đã xoá N thành viên trong kế hoạch."
    finally: releaseLock(KICK_LOCK)
 ```
 
@@ -410,8 +409,8 @@ Cron (`npm run install-cron`, timezone `Asia/Ho_Chi_Minh`):
 ```text
   * * * * *      telegram-poll     # mỗi phút: duyệt/huỷ/retry/timeout
   17 */6 * * *   sync-votes        # mỗi 6h: backup đọc voter trong poll
-  0 9 25 * *     cleanup-warn      # ngày 25: cảnh báo group (DRY_RUN=0 SEND_GROUP_WARNINGS=1)
-  0 9 3 * *      monthly-cleanup   # ngày 3: lập danh sách + gửi Telegram duyệt (DRY_RUN=0)
+  0 9 25 * *     cleanup-warn      # ngày 25: cảnh báo group nếu .env cho phép
+  0 9 3 * *      monthly-cleanup   # ngày 3: lập danh sách, gửi duyệt nếu .env cho phép
 ```
 
 ---

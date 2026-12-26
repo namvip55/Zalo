@@ -90,7 +90,8 @@ Cách hoạt động của từng luồng (kèm ASCII diagram): [DOCUMENTATION.m
 ## An toàn
 
 - Giữ `DRY_RUN=1` trong lần chạy thử đầu tiên.
-- Cleanup thật bắt buộc qua Telegram approval.
+- Chỉ xoá sau khi duyệt đúng tin nhắn Telegram. Quá hạn mặc định 48 giờ thì huỷ.
+- Khi nâng cấp VPS, cài lại lịch bằng `npm run install-cron` trong `bot/` để bỏ cấu hình ép chạy thật. Kế hoạch cũ thiếu mã tin nhắn sẽ bị huỷ, cần lập và duyệt lại.
 - Không public dashboard trực tiếp; đặt sau HTTPS và authentication/VPN.
 - Không commit `.env`, `bot/data/`, session, SQLite database hoặc log.
 - Backup định kỳ `bot/.env` và `bot/data/`.
@@ -100,8 +101,9 @@ Trước khi public fork hoặc báo lỗi bảo mật, xem [SECURITY.md](SECURI
 ## Kiểm tra
 
 ```bash
-cd bot && npm run typecheck
+cd bot && npm run typecheck && npm test
 cd ../web && npm run typecheck && npm run build
+cd ../personal-bot && python -m unittest discover -s tests
 ```
 
 ## Tài liệu

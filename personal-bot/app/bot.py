@@ -85,6 +85,7 @@ class _PendingMessage:
     text: str
     message_object: Any
     ts_ms: int
+    generation: int
 
 
 def _start_of_local_day_ms(now_ms: int) -> int:
@@ -126,6 +127,7 @@ class DmReplyEngine:
         self._last_reply_at_ms: dict[str, int] = {}
 
         self._batch_lock = threading.Lock()
+        self._generations: dict[str, int] = {}
         self._pending_batches: dict[str, list[_PendingMessage]] = {}
         self._timers: dict[str, threading.Timer] = {}
         self._thread_locks: dict[str, threading.Lock] = {}
@@ -222,6 +224,21 @@ class DmReplyEngine:
                 pass
         return None
 
+    def _cancel_pending(self, thread_id: str) -> None:
+        # Invalidate work already handed to the AI as well as the debounce queue.
+        with self._batch_lock:
+            self._generations[thread_id] = self._generations.get(thread_id, 0) + 1
+            timer = self._timers.pop(thread_id, None)
+            if timer is not None:
+                timer.cancel()
+            self._pending_batches.pop(thread_id, None)
+
+    def _can_reply(self, thread_id: str, generation: int) -> bool:
+        with self._batch_lock:
+            if generation != self._generations.get(thread_id, 0):
+                return False
+        return not self._is_paused_or_handover(thread_id, self._now_ms())
+
     def _handle_self_message(
         self,
         *,
@@ -238,6 +255,7 @@ class DmReplyEngine:
         lower = text.lower().strip()
         if lower == "/ai off":
             self.db.set_bot_state(f"ai_paused:{thread_id}", "manual", now_ms)
+            self._cancel_pending(thread_id)
             logger.info("[owner] Đã TẮT AI thủ công cho thread=%s", thread_id)
             return
         if lower == "/ai on":
@@ -259,6 +277,7 @@ class DmReplyEngine:
             created_at=now_ms,
         )
         if self.config.ai.human_handover_min > 0:
+            self._cancel_pending(thread_id)
             until_ms = now_ms + self.config.ai.human_handover_min * 60_000
             self.db.set_bot_state(f"ai_handover_until:{thread_id}", str(until_ms), now_ms)
             logger.info(
@@ -332,6 +351,8 @@ class DmReplyEngine:
             logger.debug("Ngoài khung giờ hoạt động AI_ACTIVE_HOURS=%s", self.config.ai.active_hours)
             return
 
+        with self._batch_lock:
+            generation = self._generations.get(thread_id_str, 0)
         pause_reason = self._is_paused_or_handover(thread_id_str, now_ms)
         if pause_reason:
             logger.debug("Đang tạm dừng AI cho thread=%s (%s)", thread_id_str, pause_reason)
@@ -339,6 +360,7 @@ class DmReplyEngine:
 
         if self.config.ai.allow_user_reset and text.lower() in _RESET_COMMANDS:
             self.db.set_bot_state(f"dm_reset:{thread_id_str}", str(now_ms), now_ms)
+            self._cancel_pending(thread_id_str)
             self.db.log_ai_reply(
                 thread_id=thread_id_str,
                 zalo_user_id=author_str,
@@ -367,29 +389,35 @@ class DmReplyEngine:
             text=text,
             message_object=message_object,
             ts_ms=ts_ms,
+            generation=generation,
         )
-
-        if self.config.ai.debounce_ms <= 0:
-            with self._batch_lock:
-                self._pending_batches.setdefault(thread_id_str, []).append(pending)
-            self.flush_thread(thread_id_str)
-            return
-
         with self._batch_lock:
+            if generation != self._generations.get(thread_id_str, 0):
+                return
             self._pending_batches.setdefault(thread_id_str, []).append(pending)
-            existing = self._timers.pop(thread_id_str, None)
-            if existing is not None:
-                existing.cancel()
-            timer = threading.Timer(self.config.ai.debounce_ms / 1000.0, self.flush_thread, args=(thread_id_str,))
-            timer.daemon = True
-            self._timers[thread_id_str] = timer
-            timer.start()
+            if self.config.ai.debounce_ms > 0:
+                existing = self._timers.pop(thread_id_str, None)
+                if existing is not None:
+                    existing.cancel()
+                timer = threading.Timer(
+                    self.config.ai.debounce_ms / 1000.0, self.flush_thread, args=(thread_id_str,)
+                )
+                timer.daemon = True
+                self._timers[thread_id_str] = timer
+                timer.start()
+                return
+        self.flush_thread(thread_id_str)
 
     def flush_thread(self, thread_id: str) -> None:
         lock = self._get_thread_lock(thread_id)
         with lock:
             with self._batch_lock:
-                self._timers.pop(thread_id, None)
+                current = threading.current_thread()
+                if isinstance(current, threading.Timer) and self._timers.get(thread_id) is not current:
+                    return
+                timer = self._timers.pop(thread_id, None)
+                if timer is not None:
+                    timer.cancel()
                 batch = self._pending_batches.pop(thread_id, [])
             if not batch:
                 return
@@ -400,7 +428,7 @@ class DmReplyEngine:
         latest = batch[-1]
         combined_text = "\n".join(item.text for item in batch)
 
-        if self._is_paused_or_handover(thread_id, now_ms):
+        if not self._can_reply(thread_id, latest.generation):
             return
 
         # Cooldown check
@@ -438,7 +466,7 @@ class DmReplyEngine:
         ttl_cutoff = now_ms - self.config.ai.context_ttl_min * 60_000
         reset_raw = self.db.get_bot_state(f"dm_reset:{thread_id}")
         reset_ts = int(reset_raw) if (reset_raw and reset_raw.isdigit()) else 0
-        since_ts = max(ttl_cutoff, reset_ts)
+        since_ts = max(ttl_cutoff, reset_ts + 1)
         history = self.db.list_recent_dm_messages(
             thread_id=thread_id,
             since_ts=since_ts,
@@ -464,6 +492,8 @@ class DmReplyEngine:
                 except Exception as exc:
                     logger.debug("setTyping lỗi nhẹ thread=%s: %s", thread_id, exc)
 
+        if not self._can_reply(thread_id, latest.generation):
+            return
         try:
             result = self.ai_router.generate_reply(
                 history=history,
@@ -483,7 +513,7 @@ class DmReplyEngine:
                 created_at=self._now_ms(),
             )
             fallback = self.config.ai.fallback_message
-            if fallback and not self.config.ai.dry_run:
+            if fallback and not self.config.ai.dry_run and self._can_reply(thread_id, latest.generation):
                 try:
                     self._send_with_echo_guard(
                         text=fallback,
@@ -496,7 +526,7 @@ class DmReplyEngine:
             return
 
         # Re-check pause/handover in case owner jumped in while AI was generating
-        if self._is_paused_or_handover(thread_id, self._now_ms()):
+        if not self._can_reply(thread_id, latest.generation):
             logger.info("[handover] Bỏ qua gửi AI vì chủ tài khoản vừa can thiệp thread=%s", thread_id)
             return
 
@@ -530,6 +560,8 @@ class DmReplyEngine:
             delay_ms = self.config.ai.reply_delay_ms + max(0, int(self._jitter_ms()))
             self._sleep(delay_ms / 1000.0)
 
+        if not self._can_reply(thread_id, latest.generation):
+            return
         try:
             sent_msg_id = self._send_with_echo_guard(
                 text=result.text,

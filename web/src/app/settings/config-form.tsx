@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Card, CardTitle, Button, Input } from "@/components/ui";
-import { CONFIG_META, CONFIG_DEFAULTS, type ConfigField, type ConfigValues } from "@/lib/config-meta";
+import { CONFIG_META, type ConfigField, type ConfigValues } from "@/lib/config-meta";
 
 const FIELDS: ConfigField[] = [
   "targetMemberCount",
@@ -13,7 +13,7 @@ const FIELDS: ConfigField[] = [
   "approvalTimeoutHours",
 ];
 
-export function ConfigForm({ initial }: { initial: ConfigValues }) {
+export function ConfigForm({ initial, defaults }: { initial: ConfigValues; defaults: Record<ConfigField, number> }) {
   const [values, setValues] = useState<Record<ConfigField, string>>(() => {
     const out = {} as Record<ConfigField, string>;
     for (const f of FIELDS) out[f] = initial[f] !== null ? String(initial[f]) : "";
@@ -29,7 +29,7 @@ export function ConfigForm({ initial }: { initial: ConfigValues }) {
       const res = await fetch("/api/config", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ field, value: Number(values[field]) }),
+        body: JSON.stringify(values[field].trim() === "" ? { field, reset: true } : { field, value: values[field] }),
       });
       const json = (await res.json()) as { ok?: boolean; error?: string };
       setMsg(
@@ -48,7 +48,7 @@ export function ConfigForm({ initial }: { initial: ConfigValues }) {
     <Card>
       <CardTitle>Tham số dọn dẹp</CardTitle>
       <p className="mt-1 mb-4 text-xs text-[var(--color-muted)]">
-        Lưu vào DB; bot ưu tiên đọc giá trị ở đây (fallback .env nếu để trống).
+        Xoá nội dung rồi bấm Lưu để dùng lại cấu hình mặc định của bot. Nhập 0 cho số ngày làm nóng sẽ tắt giai đoạn này.
       </p>
       <div className="flex flex-col gap-4">
         {FIELDS.map((f) => {
@@ -62,7 +62,7 @@ export function ConfigForm({ initial }: { initial: ConfigValues }) {
                 <Input
                   type="number"
                   value={values[f]}
-                  placeholder={`mặc định ${CONFIG_DEFAULTS[f]}`}
+                  placeholder={`mặc định ${defaults[f]}`}
                   min={meta.min}
                   max={meta.max}
                   onChange={(e) => setValues((v) => ({ ...v, [f]: e.target.value }))}

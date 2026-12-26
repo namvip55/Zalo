@@ -14,16 +14,17 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Dữ liệu không hợp lệ" }, { status: 400 });
   }
 
-  const { field, value } = (body ?? {}) as { field?: string; value?: unknown };
-  if (!field || !(field in CONFIG_KEYS)) {
+  const { field, value, reset } = (body ?? {}) as { field?: string; value?: unknown; reset?: unknown };
+  if (typeof field !== "string" || !Object.hasOwn(CONFIG_KEYS, field)) {
     return NextResponse.json({ error: "Trường cấu hình không hợp lệ" }, { status: 400 });
   }
   // Chỉ nhận number/chuỗi-số — chặn coercion lỏng (null/false/[]/"" → 0).
-  if (typeof value !== "number" && typeof value !== "string") {
+  const restore = reset === true && value === undefined;
+  if (!restore && typeof value !== "number" && typeof value !== "string") {
     return NextResponse.json({ error: "Giá trị phải là số" }, { status: 400 });
   }
-  const num = Number(value);
-  if (!Number.isFinite(num) || String(value).trim() === "") {
+  const num = restore ? null : Number(value);
+  if (!restore && (!Number.isFinite(num) || String(value).trim() === "")) {
     return NextResponse.json({ error: "Giá trị phải là số" }, { status: 400 });
   }
 

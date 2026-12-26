@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from app.ai_router import AiReplyResult, AiRouter
+from app.ai_router import AiExhaustedError, AiReplyResult, AiRouter
 from app.bot import DmReplyEngine, extract_sent_msg_id
 from app.config import AiConfig, AppConfig, ProviderSettings, ZaloConfig, is_within_active_hours
 from app.db import BotDatabase
@@ -266,6 +266,54 @@ class TestDmGuards(unittest.TestCase):
             thread_id="666", thread_type=SimpleNamespace(name="USER"),
         )
         self.assertEqual(len(self.transport.sent), 1)
+
+    def _deliver(self, engine, mid, text, owner=False):
+        self.clock_ms += 10
+        engine.on_incoming_message(
+            mid=mid, author_id="999" if owner else "111", message=text,
+            message_object=_msg_obj(uid_from="0" if owner else "111", ts_ms=self.clock_ms),
+            thread_id="111", thread_type=SimpleNamespace(name="USER"),
+        )
+
+    def test_off_during_delay_discards_generated_reply_even_if_reenabled(self):
+        engine = self._make_engine(reply_delay_ms=1000)
+
+        def intervene(_delay):
+            self._deliver(engine, "off", "/ai off", owner=True)
+            self._deliver(engine, "on", "/ai on", owner=True)
+
+        engine._sleep = intervene
+        self._deliver(engine, "user", "test")
+        self.assertEqual(len(self.router.calls), 1)
+        self.assertEqual(self.transport.sent, [])
+
+    def test_owner_handover_blocks_failed_provider_fallback(self):
+        engine = self._make_engine(fallback_message="offline")
+
+        def fail(**kwargs):
+            self._deliver(engine, "own", "Tôi trả lời", owner=True)
+            raise AiExhaustedError([])
+
+        self.router.generate_reply = fail
+        self._deliver(engine, "user", "test")
+        self.assertEqual(self.transport.sent, [])
+
+    def test_reset_clears_queued_messages(self):
+        engine = self._make_engine(debounce_ms=60_000)
+        self.addCleanup(engine.shutdown)
+        self._deliver(engine, "old", "before")
+        self._deliver(engine, "cmd", "/reset")
+        self._deliver(engine, "new", "after")
+        engine.flush_thread("111")
+        self.assertEqual([call["user_message"] for call in self.router.calls], ["after"])
+        self.assertEqual(self.router.calls[0]["history"], [])
+
+    def test_clear_during_delay_discards_generated_reply(self):
+        engine = self._make_engine(reply_delay_ms=1000)
+        engine._sleep = lambda _: self._deliver(engine, "reset", "/clear")
+        self._deliver(engine, "user", "test")
+        self.assertEqual(len(self.transport.sent), 1)
+        self.assertNotEqual(self.transport.sent[0]["text"], self.router.reply_text)
 
     def test_active_hours_normal_and_overnight(self) -> None:
         self.assertTrue(is_within_active_hours("", datetime(2026, 1, 1, 3, 0)))

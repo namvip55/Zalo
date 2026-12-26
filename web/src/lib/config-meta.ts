@@ -42,7 +42,7 @@ export const CONFIG_META: Record<
   maxKicksPerRun: { label: "Trần kick mỗi kỳ", unit: "người", min: 1, max: 1000, hint: "Tối đa kick bao nhiêu người trong 1 kỳ." },
   kickThrottleMs: { label: "Nghỉ giữa mỗi lần kick", unit: "ms", min: 1000, max: 3600000, hint: "Chống Zalo flag. 120000 = 2 phút." },
   zaloThrottleMs: { label: "Nghỉ giữa call Zalo nặng", unit: "ms", min: 200, max: 60000, hint: "Throttle khi đọc member/poll." },
-  approvalTimeoutHours: { label: "Timeout chờ duyệt", unit: "giờ", min: 1, max: 240, hint: "Không phản hồi sau N giờ thì tự kick." },
+  approvalTimeoutHours: { label: "Timeout chờ duyệt", unit: "giờ", min: 1, max: 240, hint: "Quá N giờ chưa duyệt thì tự huỷ, không xoá ai." },
 };
 
 /** Validate giá trị theo CONFIG_META. Trả lỗi (string) nếu sai, null nếu OK. */

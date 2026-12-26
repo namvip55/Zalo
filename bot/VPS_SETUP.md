@@ -64,10 +64,9 @@ WEB_PORT=5831
 khác trên VPS. Nếu đổi sang số khác thì nhớ sửa cả `.env` lẫn cấu hình
 Nginx/Caddy proxy bên dưới cho khớp.
 
-`DRY_RUN` có thể để `1` trong `.env` để thao tác tay an toàn. Cron do `npm run install-cron` cài sẽ override:
+Cron mới dùng cấu hình trong `bot/.env`. Giữ `DRY_RUN=1` khi thử. Khi muốn chạy thật, đặt `DRY_RUN=0`. Cảnh báo ngày 25 còn cần `SEND_GROUP_WARNINGS=1`.
 
-- `DRY_RUN=0 SEND_GROUP_WARNINGS=1` cho job cảnh báo ngày 25.
-- `DRY_RUN=0` cho job lập danh sách ngày 3.
+**Khi nâng cấp**, chạy lại `npm run install-cron` trong thư mục `bot/` để thay lịch cũ có ghi đè biến môi trường. Kiểm tra `crontab -l` sau khi cài. Kế hoạch chờ duyệt cũ thiếu mã tin nhắn hoặc mã nhóm sẽ bị huỷ khi poll. Kỳ lỗi cũ thiếu dấu đã duyệt cũng không được chạy lại bằng `/retry`. Hãy lập danh sách mới nếu vẫn cần dọn.
 
 Kiểm tra env trước khi setup:
 

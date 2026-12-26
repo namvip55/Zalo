@@ -1,3 +1,4 @@
+import { runtimeConfig } from "../runtime-config.js";
 import { config } from "../config.js";
 import { login, fetchGroupPollVotes } from "../zalo/client.js";
 import { getMember, logInteraction } from "../db/index.js";
@@ -20,7 +21,7 @@ export async function runSyncVotes(): Promise<number> {
   const api = await login();
   const votes = await fetchGroupPollVotes(api, config.groupId, {
     maxPages: 50,
-    throttleMs: config.zaloThrottleMs,
+    throttleMs: runtimeConfig.zaloThrottleMs,
   });
 
   let written = 0;
