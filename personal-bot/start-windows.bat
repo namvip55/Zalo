@@ -45,13 +45,25 @@ if /I "%CMD%"=="test" (
 )
 
 if /I "%CMD%"=="ai-test" goto cmd_ai_test
+if /I "%CMD%"=="import-nvault" goto cmd_import_nvault
 
 if not "%CMD%"=="" (
   echo Lenh khong hop le: %CMD%
-  echo Dung: start-windows.bat [start ^| ai-test [prompt] ^| check-session ^| test ^| setup]
+  echo Dung: start-windows.bat [start ^| import-nvault [file] ^| ai-test [prompt] ^| check-session ^| test ^| setup]
   exit /b 1
 )
 goto menu
+
+:cmd_import_nvault
+set "EXTRA_ARGS="
+:collect_nvault_args
+shift
+if "%~1"=="" goto run_import_nvault
+set "EXTRA_ARGS=%EXTRA_ARGS% "%~1""
+goto collect_nvault_args
+:run_import_nvault
+"%VENV_PY%" run.py import-nvault%EXTRA_ARGS%
+exit /b %ERRORLEVEL%
 
 :cmd_ai_test
 set "EXTRA_ARGS="
@@ -74,10 +86,11 @@ echo   2. Kiem tra API AI mien phi (ai-test)
 echo   3. Kiem tra phien Zalo ca nhan (check-session)
 echo   4. Mo file cau hinh .env (Notepad)
 echo   5. Chay unit tests (test)
+echo   6. Nhap cookie tu Multi-Account Vault (.nvault)
 echo   0. Thoat
 echo =================================================
 set "CHOICE="
-set /p "CHOICE=Chon muc (0-5): "
+set /p "CHOICE=Chon muc (0-6): "
 
 if "%CHOICE%"=="1" (
   "%VENV_PY%" run.py start
@@ -106,6 +119,11 @@ if "%CHOICE%"=="4" (
 )
 if "%CHOICE%"=="5" (
   "%VENV_PY%" -m unittest discover -s tests -t . -v
+  pause
+  goto menu
+)
+if "%CHOICE%"=="6" (
+  "%VENV_PY%" run.py import-nvault
   pause
   goto menu
 )

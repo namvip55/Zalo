@@ -1,15 +1,28 @@
 from __future__ import annotations
 
+import argparse
+import getpass
+import hashlib
+import json
 import logging
+import os
 import signal
 import sys
 import threading
+import uuid
+from pathlib import Path
 
 from .ai_router import AiExhaustedError, AiRouter
 from .bot import create_zalo_bot
 from .config import load_config
 from .cookies import load_zalo_credentials
 from .db import BotDatabase
+from .nvault import (
+    NvaultError,
+    extract_zalo_credentials_from_nvault,
+    find_latest_nvault_in_downloads,
+    upsert_env_values,
+)
 
 
 def _configure_utf8_stdio() -> None:
@@ -191,14 +204,111 @@ def _cmd_start() -> int:
     return 0
 
 
+def _cmd_import_nvault(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="import-nvault",
+        description="Giải mã file sao lưu .nvault của Multi-Account Vault và trích xuất cookie/IMEI Zalo.",
+    )
+    parser.add_argument("file", nargs="?", help="Đường dẫn file .nvault (bỏ trống sẽ tự tìm mới nhất trong Downloads).")
+    parser.add_argument("--password", default="", help="Mật khẩu giải mã file .nvault (bỏ trống sẽ hỏi ẩn).")
+    parser.add_argument("--profile", default="", help="Tên profile cần lấy (mặc định tự chọn profile zalo.me mới nhất).")
+    parser.add_argument(
+        "--generate-imei",
+        action="store_true",
+        help="Tự tạo IMEI UUID nếu file .nvault không có z_uuid trong localStorage.",
+    )
+    args = parser.parse_args(argv)
+
+    personal_dir = Path(__file__).resolve().parent.parent
+    config = load_config(base_dir=personal_dir)
+
+    if args.file:
+        nvault_path = Path(args.file).expanduser().resolve()
+        if not nvault_path.is_file():
+            print(f"LỖI: Không tìm thấy file .nvault tại: {nvault_path}")
+            return 1
+    else:
+        nvault_path = find_latest_nvault_in_downloads()
+        if nvault_path is None:
+            print("Chưa tìm thấy file *.nvault nào trong thư mục Downloads.")
+            print("Hãy mở tiện ích Multi-Account Vault trên trình duyệt:")
+            print("  1. Chọn tab 'Sao lưu .nvault'")
+            print("  2. Đặt mật khẩu (tối thiểu 4 ký tự)")
+            print("  3. Bấm 'Xuất Vault (.nvault)' để tải file về Downloads")
+            print("  4. Chạy lại: start-windows.bat import-nvault")
+            return 1
+
+    print(f"Đang dùng file: {nvault_path}")
+    password = (
+        args.password
+        or os.environ.get("PERSONAL_ZALO_NVAULT_PASSWORD", "")
+        or config.zalo.nvault_password
+    )
+    if not password:
+        password = getpass.getpass("Nhập mật khẩu file .nvault: ")
+
+    profile_name = args.profile or config.zalo.nvault_profile
+    try:
+        file_text = nvault_path.read_text(encoding="utf-8")
+        cookies, imei, selected_name = extract_zalo_credentials_from_nvault(
+            file_text,
+            password,
+            profile_name=profile_name,
+        )
+    except NvaultError as exc:
+        print(f"LỖI: {exc}")
+        return 1
+
+    if not imei and args.generate_imei:
+        ua = config.zalo.user_agent or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
+        imei = f"{uuid.uuid4()}-{hashlib.md5(ua.encode('utf-8')).hexdigest()}"
+
+    cookies_path = personal_dir / "cookies.json"
+    cookies_payload = {
+        "cookie": cookies,
+        "imei": imei,
+        "source": "nvault",
+        "profile": selected_name,
+    }
+    cookies_path.write_text(json.dumps(cookies_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    try:
+        os.chmod(cookies_path, 0o600)
+    except OSError:
+        pass
+
+    env_updates = {
+        "PERSONAL_ZALO_COOKIES_PATH": "./cookies.json",
+        "PERSONAL_ZALO_COOKIES": "",
+    }
+    if imei:
+        env_updates["PERSONAL_ZALO_IMEI"] = imei
+    upsert_env_values(
+        personal_dir / ".env",
+        env_updates,
+        example_path=personal_dir / ".env.example",
+    )
+
+    print(f"Đã trích xuất thành công profile '{selected_name}' ({len(cookies)} cookies) -> cookies.json")
+    if imei:
+        print("Đã tự động lấy PERSONAL_ZALO_IMEI từ webStorage và cập nhật personal-bot/.env.")
+    else:
+        print(
+            "Lưu ý: Không tìm thấy z_uuid/IMEI trong webStorage của file .nvault. "
+            "Hãy điền PERSONAL_ZALO_IMEI vào personal-bot/.env (lấy từ F12 -> getLoginInfo?imei=...)."
+        )
+    print("Bước tiếp theo: chạy `check-session` để xác nhận đăng nhập Zalo cá nhân.")
+    return 0
+
+
 def _print_usage() -> None:
     print(
         """Personal Zalo AI Auto-Reply (Its-VrxxDev/zlapi)
 
 Cách dùng:
-  python run.py start              # chạy bot tự động trả lời DM 1-1 (tài khoản cá nhân)
-  python run.py ai-test [prompt]   # kiểm tra nhanh các API AI miễn phí + fallback
-  python run.py check-session      # xác thực cookies & IMEI tài khoản Zalo cá nhân
+  python run.py start                       # chạy bot tự động trả lời DM 1-1 (tài khoản cá nhân)
+  python run.py import-nvault [file.nvault] # nhập cookies/IMEI từ Multi-Account Vault (.nvault)
+  python run.py ai-test [prompt]            # kiểm tra nhanh các API AI miễn phí + fallback
+  python run.py check-session               # xác thực cookies & IMEI tài khoản Zalo cá nhân
 """
     )
 
@@ -211,6 +321,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "start":
         return _cmd_start()
+    if cmd == "import-nvault":
+        return _cmd_import_nvault(args[1:])
     if cmd == "ai-test":
         return _cmd_ai_test(args[1:])
     if cmd == "check-session":

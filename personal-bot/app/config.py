@@ -66,6 +66,8 @@ class ZaloConfig:
     imei: str = ""
     cookies_raw: str = ""
     cookies_path: str = ""
+    nvault_password: str = ""
+    nvault_profile: str = ""
     user_agent: str = ""
     phone: str = ""
     listen_type: str = "websocket"
@@ -257,6 +259,8 @@ def load_config(env_path: str | Path | None = None, base_dir: str | Path | None 
         imei=merged.get("PERSONAL_ZALO_IMEI", "").strip(),
         cookies_raw=merged.get("PERSONAL_ZALO_COOKIES", "").strip(),
         cookies_path=merged.get("PERSONAL_ZALO_COOKIES_PATH", "").strip(),
+        nvault_password=merged.get("PERSONAL_ZALO_NVAULT_PASSWORD", ""),
+        nvault_profile=merged.get("PERSONAL_ZALO_NVAULT_PROFILE", "").strip(),
         user_agent=merged.get("PERSONAL_ZALO_USER_AGENT", "").strip(),
         phone=merged.get("PERSONAL_ZALO_PHONE", "").strip(),
         listen_type=listen_type,

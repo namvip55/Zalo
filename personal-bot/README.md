@@ -82,10 +82,12 @@ cp .env.example .env
 ## Cấu hình `.env`
 
 1. **Lấy IMEI và Cookies tài khoản cá nhân**:
-   - Đăng nhập https://chat.zalo.me trên trình duyệt và dùng extension xuất IMEI/Cookies.
-   - Điền `PERSONAL_ZALO_IMEI` và `PERSONAL_ZALO_COOKIES` (hoặc `PERSONAL_ZALO_COOKIES_PATH`).
-   - Hỗ trợ mọi định dạng: dict JSON, array cookies Chrome/EditThisCookie, chuỗi header `k=v; k2=v2`,
-     hoặc file `session.json` kiểu `zca-js`.
+   - **Cách 1 (Multi-Account Vault `.nvault`)**: trên tiện ích Multi-Account Vault → tab **Sao lưu .nvault** → đặt mật khẩu và bấm **Xuất Vault (.nvault)** (lưu về `Downloads`), sau đó chạy:
+     ```bat
+     start-windows.bat import-nvault
+     ```
+     (hoặc `./start-local.sh import-nvault` trên macOS/Linux). Bot tự giải mã file `.nvault` mới nhất trong `Downloads`, lấy profile `zalo.me`, trích xuất cookies + `z_uuid` (IMEI) vào `cookies.json` và tự cập nhật `personal-bot/.env`.
+   - **Cách 2 (thủ công / F12 / extension)**: đăng nhập https://chat.zalo.me rồi điền `PERSONAL_ZALO_IMEI` và `PERSONAL_ZALO_COOKIES` (hoặc `PERSONAL_ZALO_COOKIES_PATH`). Hỗ trợ dict JSON, array cookies Chrome/EditThisCookie, chuỗi header `k=v; k2=v2`, hoặc file `session.json` kiểu `zca-js`.
 2. **Điền ít nhất 1 API key AI miễn phí**:
    - Google Gemini (AI Studio): https://aistudio.google.com/apikey → `GEMINI_API_KEY`
    - Groq Cloud: https://console.groq.com/keys → `GROQ_API_KEY`

@@ -52,6 +52,9 @@ case "$CMD" in
   ai-test)
     exec "$VENV_PY" "$SCRIPT_DIR/run.py" ai-test "$@"
     ;;
+  import-nvault)
+    exec "$VENV_PY" "$SCRIPT_DIR/run.py" import-nvault "$@"
+    ;;
   check-session)
     exec "$VENV_PY" "$SCRIPT_DIR/run.py" check-session
     ;;
@@ -59,7 +62,7 @@ case "$CMD" in
     exec "$VENV_PY" -m unittest discover -s "$SCRIPT_DIR/tests" -t "$SCRIPT_DIR" -v
     ;;
   *)
-    echo "Cách dùng: ./start-local.sh [start | ai-test [prompt] | check-session | test | setup]"
+    echo "Cách dùng: ./start-local.sh [start | import-nvault [file] | ai-test [prompt] | check-session | test | setup]"
     exit 1
     ;;
 esac

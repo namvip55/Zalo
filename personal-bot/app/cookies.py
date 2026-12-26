@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import ZaloConfig
+from .nvault import extract_zalo_credentials_from_nvault, is_nvault_json
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,24 @@ def load_zalo_credentials(zalo_cfg: ZaloConfig, base_dir: str | Path | None = No
         if not path.is_file():
             raise FileNotFoundError(f"Không tìm thấy file cookies tại: {path}")
         source = path.read_text(encoding="utf-8")
+
+    if isinstance(source, str) and is_nvault_json(source):
+        if not zalo_cfg.nvault_password:
+            raise ValueError(
+                "File cookies là bản sao lưu .nvault đã mã hóa. "
+                "Hãy điền PERSONAL_ZALO_NVAULT_PASSWORD hoặc chạy `import-nvault` để giải mã ra cookies.json."
+            )
+        cookies, nvault_imei, _profile_name = extract_zalo_credentials_from_nvault(
+            source,
+            zalo_cfg.nvault_password,
+            profile_name=zalo_cfg.nvault_profile,
+        )
+        return ZaloCredentials(
+            imei=zalo_cfg.imei.strip() or nvault_imei,
+            cookies=cookies,
+            user_agent=zalo_cfg.user_agent.strip(),
+            phone=zalo_cfg.phone.strip(),
+        )
 
     cookies = normalize_cookies(source)
     meta_imei, meta_ua = _extract_meta_from_raw(source)
