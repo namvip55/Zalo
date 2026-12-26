@@ -108,8 +108,8 @@ def _cmd_check_session() -> int:
         zlapi_state.headers["User-Agent"] = creds.user_agent
 
     bot = ZaloAPI(
-        phone=creds.phone or "",
-        password="",
+        phone=creds.phone or "</>",
+        password="</>",
         imei=creds.imei,
         session_cookies=creds.cookies,
         user_agent=creds.user_agent or None,

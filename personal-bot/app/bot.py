@@ -663,8 +663,8 @@ def create_zalo_bot(
     class PersonalAutoReplyBot(ZaloAPI):
         def __init__(self) -> None:
             super().__init__(
-                phone=creds.phone or "",
-                password="",
+                phone=creds.phone or "</>",
+                password="</>",
                 imei=creds.imei,
                 session_cookies=creds.cookies,
                 user_agent=creds.user_agent or None,
