@@ -57,7 +57,7 @@ exit /b 1
 :cmd_start
 "%VENV_PY%" run.py start
 set "RC=%ERRORLEVEL%"
-if "%CMD%"=="" if not "%RC%"=="0" pause
+if "%CMD%"=="" pause
 exit /b %RC%
 
 :cmd_groq
