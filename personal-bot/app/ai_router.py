@@ -16,6 +16,7 @@ GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>\s*", re.IGNORECASE | re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -53,8 +54,9 @@ class AiExhaustedError(Exception):
 
 
 def truncate_reply(text: str, max_chars: int) -> str:
-    """Clean control characters and truncate gracefully to fit Zalo chat."""
-    cleaned = _CONTROL_CHAR_RE.sub("", (text or "").replace("\r\n", "\n").replace("\r", "\n")).strip()
+    """Clean reasoning/control characters and truncate gracefully to fit Zalo chat."""
+    without_think = _THINK_BLOCK_RE.sub("", text or "")
+    cleaned = _CONTROL_CHAR_RE.sub("", without_think.replace("\r\n", "\n").replace("\r", "\n")).strip()
     if len(cleaned) <= max_chars:
         return cleaned
     if max_chars <= 3:

@@ -97,17 +97,7 @@ if "%CHOICE%"=="1" (
   pause
   goto menu
 )
-if "%CHOICE%"=="2" (
-  set "PROMPT="
-  set /p "PROMPT=Nhap cau hoi test (de trong = mac dinh): "
-  if "%PROMPT%"=="" (
-    "%VENV_PY%" run.py ai-test
-  ) else (
-    "%VENV_PY%" run.py ai-test "%PROMPT%"
-  )
-  pause
-  goto menu
-)
+if "%CHOICE%"=="2" goto menu_ai_test
 if "%CHOICE%"=="3" (
   "%VENV_PY%" run.py check-session
   pause
@@ -128,6 +118,17 @@ if "%CHOICE%"=="6" (
   goto menu
 )
 if "%CHOICE%"=="0" exit /b 0
+goto menu
+
+:menu_ai_test
+set "USER_PROMPT="
+set /p "USER_PROMPT=Nhap cau hoi test (de trong = mac dinh): "
+if "%USER_PROMPT%"=="" (
+  "%VENV_PY%" run.py ai-test
+) else (
+  "%VENV_PY%" run.py ai-test "%USER_PROMPT%"
+)
+pause
 goto menu
 
 :ensure_venv

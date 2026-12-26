@@ -158,6 +158,10 @@ class TestAiRouter(unittest.TestCase):
         self.assertTrue(out.endswith("..."))
         self.assertLessEqual(len(out), 40)
 
+    def test_truncate_reply_strips_think_blocks(self) -> None:
+        raw = "<think>phân tích nội bộ\nnhiều dòng</think>\nChào bạn, mình hỗ trợ được gì ạ?"
+        self.assertEqual(truncate_reply(raw, 500), "Chào bạn, mình hỗ trợ được gì ạ?")
+
 
 if __name__ == "__main__":
     unittest.main()

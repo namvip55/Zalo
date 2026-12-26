@@ -22,7 +22,7 @@ class ProviderSettings:
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "qwen/qwen3.8-27b"
     openrouter_api_key: str = ""
     openrouter_model: str = "openrouter/free"
     openrouter_site_url: str = ""
@@ -217,7 +217,7 @@ def load_config(env_path: str | Path | None = None, base_dir: str | Path | None 
         gemini_api_key=merged.get("GEMINI_API_KEY", "").strip(),
         gemini_model=merged.get("GEMINI_MODEL", "").strip() or "gemini-2.5-flash",
         groq_api_key=merged.get("GROQ_API_KEY", "").strip(),
-        groq_model=merged.get("GROQ_MODEL", "").strip() or "llama-3.3-70b-versatile",
+        groq_model=merged.get("GROQ_MODEL", "").strip() or "qwen/qwen3.8-27b",
         openrouter_api_key=merged.get("OPENROUTER_API_KEY", "").strip(),
         openrouter_model=merged.get("OPENROUTER_MODEL", "").strip() or "openrouter/free",
         openrouter_site_url=merged.get("OPENROUTER_SITE_URL", "").strip(),
