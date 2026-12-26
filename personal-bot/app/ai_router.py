@@ -22,6 +22,7 @@ _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>\s*", re.IGNORECASE | re.DOTALL
 @dataclass(frozen=True)
 class ProviderDescriptor:
     name: str
+    slot_id: str
     model: str
     api_key: str
     base_url: str = ""
@@ -88,32 +89,50 @@ class AiRouter:
         self._now_fn = now_fn
         self._lock = threading.Lock()
         self._cooldown_until: dict[str, float] = {}
+        self._rr_cursor: dict[str, int] = {}
         self._providers = self._build_providers(config)
+
+    @staticmethod
+    def _expand_keys(
+        name: str,
+        model: str,
+        keys: Sequence[str],
+        *,
+        base_url: str = "",
+        extra_headers: tuple[tuple[str, str], ...] = (),
+    ) -> list[ProviderDescriptor]:
+        total = len(keys)
+        return [
+            ProviderDescriptor(
+                name=name,
+                slot_id=name if total == 1 else f"{name}#{idx}",
+                model=model,
+                api_key=api_key,
+                base_url=base_url,
+                extra_headers=extra_headers,
+            )
+            for idx, api_key in enumerate(keys, start=1)
+        ]
 
     def _build_providers(self, config: AiConfig) -> list[ProviderDescriptor]:
         ps = config.provider_settings
         result: list[ProviderDescriptor] = []
         for name in config.providers:
-            if name == "gemini" and ps.gemini_api_key:
-                result.append(ProviderDescriptor(name="gemini", model=ps.gemini_model, api_key=ps.gemini_api_key))
-            elif name == "groq" and ps.groq_api_key:
-                result.append(
-                    ProviderDescriptor(
-                        name="groq",
-                        model=ps.groq_model,
-                        api_key=ps.groq_api_key,
-                        base_url=GROQ_BASE_URL,
-                    )
+            if name == "gemini" and ps.gemini_api_keys:
+                result.extend(self._expand_keys("gemini", ps.gemini_model, ps.gemini_api_keys))
+            elif name == "groq" and ps.groq_api_keys:
+                result.extend(
+                    self._expand_keys("groq", ps.groq_model, ps.groq_api_keys, base_url=GROQ_BASE_URL)
                 )
-            elif name == "openrouter" and ps.openrouter_api_key:
+            elif name == "openrouter" and ps.openrouter_api_keys:
                 headers: list[tuple[str, str]] = [("X-Title", ps.openrouter_app_name or "Bot-Member-Zalo")]
                 if ps.openrouter_site_url:
                     headers.append(("HTTP-Referer", ps.openrouter_site_url))
-                result.append(
-                    ProviderDescriptor(
-                        name="openrouter",
-                        model=ps.openrouter_model,
-                        api_key=ps.openrouter_api_key,
+                result.extend(
+                    self._expand_keys(
+                        "openrouter",
+                        ps.openrouter_model,
+                        ps.openrouter_api_keys,
                         base_url=OPENROUTER_BASE_URL,
                         extra_headers=tuple(headers),
                     )
@@ -122,6 +141,7 @@ class AiRouter:
                 result.append(
                     ProviderDescriptor(
                         name="custom",
+                        slot_id="custom",
                         model=ps.custom_model,
                         api_key=ps.custom_api_key,
                         base_url=ps.custom_base_url,
@@ -130,17 +150,44 @@ class AiRouter:
         return result
 
     def list_providers(self) -> list[dict[str, str]]:
-        return [{"name": p.name, "model": p.model} for p in self._providers]
+        return [{"name": p.slot_id, "model": p.model} for p in self._providers]
+
+    def summarize_providers(self) -> str:
+        """Compact summary such as 'groq x3 (qwen/qwen3.8-27b), gemini (gemini-2.5-flash)'."""
+        if not self._providers:
+            return "không có"
+        counts: dict[tuple[str, str], int] = {}
+        for p in self._providers:
+            key = (p.name, p.model)
+            counts[key] = counts.get(key, 0) + 1
+        parts: list[str] = []
+        for (name, model), count in counts.items():
+            label = f"{name} x{count}" if count > 1 else name
+            parts.append(f"{label} ({model})")
+        return ", ".join(parts)
 
     def _ordered_candidates(self) -> list[ProviderDescriptor]:
         now = self._now_fn()
         with self._lock:
-            ready = [p for p in self._providers if self._cooldown_until.get(p.name, 0.0) <= now]
-            if ready:
-                return ready
-            return sorted(self._providers, key=lambda p: self._cooldown_until.get(p.name, 0.0))
+            ready = [p for p in self._providers if self._cooldown_until.get(p.slot_id, 0.0) <= now]
+            if not ready:
+                return sorted(self._providers, key=lambda p: self._cooldown_until.get(p.slot_id, 0.0))
 
-    def _mark_failure(self, name: str, err: ProviderError) -> None:
+            groups: dict[str, list[ProviderDescriptor]] = {}
+            for p in ready:
+                groups.setdefault(p.name, []).append(p)
+
+            ordered: list[ProviderDescriptor] = []
+            for name, items in groups.items():
+                if len(items) > 1:
+                    offset = self._rr_cursor.get(name, 0) % len(items)
+                    ordered.extend(items[offset:] + items[:offset])
+                    self._rr_cursor[name] = (offset + 1) % len(items)
+                else:
+                    ordered.extend(items)
+            return ordered
+
+    def _mark_failure(self, slot_id: str, err: ProviderError) -> None:
         if err.rate_limited:
             cooldown = 60.0
         elif err.auth_error:
@@ -148,11 +195,11 @@ class AiRouter:
         else:
             cooldown = 30.0
         with self._lock:
-            self._cooldown_until[name] = self._now_fn() + cooldown
+            self._cooldown_until[slot_id] = self._now_fn() + cooldown
 
-    def _clear_failure(self, name: str) -> None:
+    def _clear_failure(self, slot_id: str) -> None:
         with self._lock:
-            self._cooldown_until.pop(name, None)
+            self._cooldown_until.pop(slot_id, None)
 
     def _build_system_prompt(self, sender_name: str) -> str:
         base = self.config.system_prompt.strip()
@@ -211,17 +258,17 @@ class AiRouter:
                 if not final_text:
                     raise ProviderError(provider.name, "Empty response after cleanup")
 
-                self._clear_failure(provider.name)
+                self._clear_failure(provider.slot_id)
                 latency_ms = int((time.monotonic() - started) * 1000)
                 return AiReplyResult(
                     text=final_text,
-                    provider=provider.name,
+                    provider=provider.slot_id,
                     model=provider.model,
                     latency_ms=latency_ms,
                     attempts=tuple(attempts),
                 )
             except ProviderError as exc:
-                self._mark_failure(provider.name, exc)
-                attempts.append(ProviderAttempt(provider=provider.name, model=provider.model, error=exc.message))
+                self._mark_failure(provider.slot_id, exc)
+                attempts.append(ProviderAttempt(provider=provider.slot_id, model=provider.model, error=exc.message))
 
         raise AiExhaustedError(attempts)

@@ -9,12 +9,15 @@ import os
 import signal
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
+import requests
+
 from .ai_router import AiExhaustedError, AiRouter
 from .bot import create_zalo_bot
-from .config import load_config
+from .config import _parse_key_list, load_config
 from .cookies import load_zalo_credentials
 from .db import BotDatabase
 from .nvault import (
@@ -62,17 +65,175 @@ def _idle_forever(reason: str) -> int:
     return 0
 
 
+def mask_api_key(key: str) -> str:
+    """Return a masked key safe to print in terminal logs."""
+    cleaned = (key or "").strip()
+    if len(cleaned) <= 8:
+        return "*" * len(cleaned)
+    return f"{cleaned[:4]}...{cleaned[-4:]}"
+
+
+def _save_groq_keys(personal_dir: Path, keys: list[str]) -> None:
+    deduped = list(_parse_key_list(*keys))
+    if not deduped:
+        updates = {"GROQ_API_KEY": "", "GROQ_API_KEYS": ""}
+    elif len(deduped) == 1:
+        updates = {"GROQ_API_KEY": deduped[0], "GROQ_API_KEYS": ""}
+    else:
+        updates = {"GROQ_API_KEY": "", "GROQ_API_KEYS": ",".join(deduped)}
+    upsert_env_values(
+        personal_dir / ".env",
+        updates,
+        example_path=personal_dir / ".env.example",
+    )
+
+
+def _print_groq_keys(keys: list[str], model: str) -> None:
+    print(f"Groq model: {model} | Tổng số key: {len(keys)}")
+    if not keys:
+        print("  (chưa có key Groq nào — dán key từ https://console.groq.com/keys)")
+        return
+    for idx, key in enumerate(keys, start=1):
+        print(f"  #{idx}  {mask_api_key(key)}")
+
+
+def _test_groq_keys(keys: list[str], model: str) -> int:
+    if not keys:
+        print("Chưa có key Groq nào để kiểm tra.")
+        return 1
+    all_ok = True
+    for idx, key in enumerate(keys, start=1):
+        started = time.monotonic()
+        try:
+            resp = requests.get(
+                "https://api.groq.com/openai/v1/models",
+                headers={"Authorization": f"Bearer {key}"},
+                timeout=15,
+            )
+            ms = int((time.monotonic() - started) * 1000)
+            if resp.ok:
+                model_ids = {str(m.get("id") or "") for m in resp.json().get("data", []) if isinstance(m, dict)}
+                has_model = "có" if model in model_ids else "KHÔNG"
+                print(f"  #{idx} {mask_api_key(key)}: OK ({ms}ms, model {model}: {has_model})")
+                if model not in model_ids:
+                    all_ok = False
+            else:
+                all_ok = False
+                print(f"  #{idx} {mask_api_key(key)}: LỖI HTTP {resp.status_code} ({ms}ms)")
+        except requests.RequestException as exc:
+            all_ok = False
+            print(f"  #{idx} {mask_api_key(key)}: LỖI mạng ({type(exc).__name__})")
+    return 0 if all_ok else 1
+
+
+def _read_pasted_keys() -> list[str]:
+    print("Dán 1 hoặc nhiều Groq API key (cách nhau dấu phẩy hoặc mỗi dòng 1 key). Enter dòng trống để xong:")
+    raw_lines: list[str] = []
+    while True:
+        try:
+            line = input("> ").strip()
+        except EOFError:
+            break
+        if not line:
+            break
+        raw_lines.append(line)
+    return list(_parse_key_list(*raw_lines))
+
+
+def _cmd_groq_keys(argv: list[str]) -> int:
+    personal_dir = Path(__file__).resolve().parent.parent
+    sub = argv[0].lower() if argv else "interactive"
+
+    def _current() -> tuple[list[str], str]:
+        cfg = load_config(base_dir=personal_dir)
+        ps = cfg.ai.provider_settings
+        return list(ps.groq_api_keys), ps.groq_model
+
+    if sub == "list":
+        keys, model = _current()
+        _print_groq_keys(keys, model)
+        return 0
+
+    if sub == "add":
+        existing, model = _current()
+        new_keys = list(_parse_key_list(*argv[1:])) if len(argv) > 1 else _read_pasted_keys()
+        if not new_keys:
+            print("Không có key mới nào được thêm.")
+            return 1
+        merged = list(_parse_key_list(*existing, *new_keys))
+        added = len(merged) - len(existing)
+        _save_groq_keys(personal_dir, merged)
+        print(f"Đã thêm {added} key mới (tổng {len(merged)} key Groq).")
+        _print_groq_keys(merged, model)
+        return 0
+
+    if sub == "remove":
+        keys, model = _current()
+        if len(argv) < 2 or not argv[1].isdigit():
+            print("Dùng: groq-keys remove <số_thứ_tự>")
+            return 1
+        idx = int(argv[1])
+        if idx < 1 or idx > len(keys):
+            print(f"Số thứ tự không hợp lệ (1..{len(keys)}).")
+            return 1
+        removed = keys.pop(idx - 1)
+        _save_groq_keys(personal_dir, keys)
+        print(f"Đã xóa key #{idx} ({mask_api_key(removed)}). Còn lại {len(keys)} key.")
+        _print_groq_keys(keys, model)
+        return 0
+
+    if sub == "test":
+        keys, model = _current()
+        print(f"Đang kiểm tra {len(keys)} key Groq...")
+        return _test_groq_keys(keys, model)
+
+    if sub != "interactive":
+        print("Dùng: groq-keys [list | add [k1 k2...] | remove <số> | test]")
+        return 1
+
+    while True:
+        keys, model = _current()
+        print()
+        _print_groq_keys(keys, model)
+        print("[a] Thêm key | [t] Test tất cả | [r] Xóa key | [q] Thoát")
+        try:
+            choice = input("Chọn: ").strip().lower()
+        except EOFError:
+            return 0
+        if choice in ("q", "0", "exit"):
+            return 0
+        if choice == "a":
+            new_keys = _read_pasted_keys()
+            if new_keys:
+                merged = list(_parse_key_list(*keys, *new_keys))
+                _save_groq_keys(personal_dir, merged)
+                print(f"Đã lưu tổng {len(merged)} key Groq.")
+        elif choice == "t":
+            _test_groq_keys(keys, model)
+        elif choice == "r":
+            if not keys:
+                print("Chưa có key nào để xóa.")
+                continue
+            raw_idx = input(f"Nhập số thứ tự muốn xóa (1-{len(keys)}): ").strip()
+            if raw_idx.isdigit() and 1 <= int(raw_idx) <= len(keys):
+                removed = keys.pop(int(raw_idx) - 1)
+                _save_groq_keys(personal_dir, keys)
+                print(f"Đã xóa {mask_api_key(removed)}.")
+            else:
+                print("Số thứ tự không hợp lệ.")
+
+
 def _cmd_ai_test(args: list[str]) -> int:
     config = load_config()
     router = AiRouter(config.ai)
     providers = router.list_providers()
     if not providers:
         print("Chưa cấu hình nguồn AI miễn phí nào trong personal-bot/.env (hoặc bot/.env).")
-        print("Cần ít nhất 1 trong: GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, hoặc CUSTOM_AI_BASE_URL + CUSTOM_AI_MODEL.")
+        print("Cần ít nhất 1 trong: GEMINI_API_KEY, GROQ_API_KEY/GROQ_API_KEYS, OPENROUTER_API_KEY, hoặc CUSTOM_AI_BASE_URL + CUSTOM_AI_MODEL.")
         return 1
 
     prompt = " ".join(args).strip() or "Xin chào, hãy tự giới thiệu ngắn gọn trong 1 câu tiếng Việt."
-    print("Nguồn AI sẵn sàng:", ", ".join(f"{p['name']} ({p['model']})" for p in providers))
+    print(f"Nguồn AI sẵn sàng: {router.summarize_providers()}")
     print(f"Prompt: {prompt}")
     try:
         result = router.generate_reply(history=[], user_message=prompt)
@@ -157,21 +318,8 @@ def _cmd_start() -> int:
             "Thiếu PERSONAL_ZALO_IMEI hoặc cookies (PERSONAL_ZALO_COOKIES / PERSONAL_ZALO_COOKIES_PATH)."
         )
 
-    logger.info("Khởi động personal-bot (zlapi)...")
-    logger.info(
-        "Chế độ: dry_run=%s | listen=%s | debounce=%dms | handover=%d phút | quote=%s | typing=%s",
-        config.ai.dry_run,
-        config.zalo.listen_type,
-        config.ai.debounce_ms,
-        config.ai.human_handover_min,
-        config.ai.quote_message,
-        config.ai.send_typing,
-    )
-    logger.info(
-        "Nguồn AI (%d): %s",
-        len(providers),
-        ", ".join(f"{p['name']}({p['model']})" for p in providers),
-    )
+    logger.info("Khởi động personal-bot (zlapi) | dry_run=%s | listen=%s", config.ai.dry_run, config.zalo.listen_type)
+    logger.info("Nguồn AI: %s", router.summarize_providers())
 
     db = BotDatabase(config.db_path)
     bot = create_zalo_bot(config=config, creds=creds, db=db, ai_router=router)
@@ -305,10 +453,11 @@ def _print_usage() -> None:
         """Personal Zalo AI Auto-Reply (Its-VrxxDev/zlapi)
 
 Cách dùng:
-  python run.py start                       # chạy bot tự động trả lời DM 1-1 (tài khoản cá nhân)
-  python run.py import-nvault [file.nvault] # nhập cookies/IMEI từ Multi-Account Vault (.nvault)
-  python run.py ai-test [prompt]            # kiểm tra nhanh các API AI miễn phí + fallback
-  python run.py check-session               # xác thực cookies & IMEI tài khoản Zalo cá nhân
+  python run.py start                        # chạy bot tự động trả lời DM 1-1 (tài khoản cá nhân)
+  python run.py groq [list|add|remove|test]  # quản lý nhiều API key Groq (xoay vòng + fallback)
+  python run.py import-nvault [file.nvault]  # nhập cookies/IMEI từ Multi-Account Vault (.nvault)
+  python run.py ai-test [prompt]             # kiểm tra nhanh các API AI miễn phí + fallback
+  python run.py check-session                # xác thực cookies & IMEI tài khoản Zalo cá nhân
 """
     )
 
@@ -321,6 +470,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "start":
         return _cmd_start()
+    if cmd in ("groq-keys", "groq"):
+        return _cmd_groq_keys(args[1:])
     if cmd == "import-nvault":
         return _cmd_import_nvault(args[1:])
     if cmd == "ai-test":

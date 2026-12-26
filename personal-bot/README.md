@@ -35,17 +35,23 @@ trên **tài khoản Zalo cá nhân** bằng chuỗi **API AI miễn phí có t�
 
 Không cần VPS hay PM2 — bạn có thể chạy trực tiếp trên máy tính cá nhân:
 
-### Windows (1-click hoặc dòng lệnh)
+### Windows (1-click chạy thẳng & quản lý qua terminal)
 
-1. Nhấp đúp [start-windows.bat](start-windows.bat) để mở menu tương tác (tự tạo `.venv`, cài thư viện, tạo `.env` từ `.env.example` ở lần chạy đầu).
-2. Hoặc chạy trực tiếp từ CMD/PowerShell trong thư mục `personal-bot`:
+1. **Chạy ngay (1-click)**: nhấp đúp [start-windows.bat](start-windows.bat) — tự tạo `.venv`, cài thư viện lần đầu và **chạy bot trực tiếp**.
+2. **Menu quản lý nhanh**: nhấp đúp [manage-windows.bat](manage-windows.bat) (hoặc chạy `start-windows.bat menu`).
+3. **Thao tác trực tiếp trong terminal** (trong thư mục `personal-bot`):
 
 ```bat
+start-windows.bat groq          # mở quản lý nhiều API key Groq (thêm / xóa / test tất cả)
+start-windows.bat groq add k1 k2
+start-windows.bat groq test
 start-windows.bat ai-test "Xin chào, trả lời ngắn gọn 1 câu"
 start-windows.bat check-session
-start-windows.bat start
+start-windows.bat import-nvault
 start-windows.bat test
 ```
+
+> **Lưu cookie có cần đăng nhập lại không?** Không — cookie và IMEI đã lưu trong `personal-bot/cookies.json` + `.env` sẽ được tái dùng ở mọi lần mở sau. Bạn chỉ cần nhập lại khi cookie hết hạn phía Zalo, bạn đổi mật khẩu, hoặc chủ động đăng xuất phiên Zalo Web.
 
 > Lưu ý: Nếu chạy độc lập trên máy tính cá nhân (không dùng `bot/`), bạn có thể đổi `SQLITE_DB_PATH=./data/personal-bot.db` trong `personal-bot/.env`.
 

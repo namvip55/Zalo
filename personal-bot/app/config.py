@@ -17,19 +17,49 @@ DEFAULT_SYSTEM_PROMPT = (
 SUPPORTED_PROVIDERS = ("gemini", "groq", "openrouter", "custom")
 
 
+def _parse_key_list(*raw_values: str | None) -> tuple[str, ...]:
+    """Parse one or more API key env values (comma/semicolon/newline separated) and deduplicate."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_values:
+        if not raw:
+            continue
+        for sep in (";", "\r", "\n"):
+            raw = raw.replace(sep, ",")
+        for part in raw.split(","):
+            key = part.strip()
+            if key and key not in seen:
+                seen.add(key)
+                out.append(key)
+    return tuple(out)
+
+
 @dataclass(frozen=True)
 class ProviderSettings:
     gemini_api_key: str = ""
+    gemini_api_keys: tuple[str, ...] = ()
     gemini_model: str = "gemini-2.5-flash"
     groq_api_key: str = ""
+    groq_api_keys: tuple[str, ...] = ()
     groq_model: str = "qwen/qwen3.8-27b"
     openrouter_api_key: str = ""
+    openrouter_api_keys: tuple[str, ...] = ()
     openrouter_model: str = "openrouter/free"
     openrouter_site_url: str = ""
     openrouter_app_name: str = "Bot-Member-Zalo"
     custom_base_url: str = ""
     custom_api_key: str = ""
     custom_model: str = ""
+
+    def __post_init__(self) -> None:
+        for single_attr, list_attr in (
+            ("gemini_api_key", "gemini_api_keys"),
+            ("groq_api_key", "groq_api_keys"),
+            ("openrouter_api_key", "openrouter_api_keys"),
+        ):
+            keys = _parse_key_list(getattr(self, single_attr), *getattr(self, list_attr))
+            object.__setattr__(self, list_attr, keys)
+            object.__setattr__(self, single_attr, keys[0] if keys else "")
 
 
 @dataclass(frozen=True)
@@ -213,12 +243,19 @@ def load_config(env_path: str | Path | None = None, base_dir: str | Path | None 
     if listen_type not in {"websocket", "requests"}:
         listen_type = "websocket"
 
+    gemini_keys = _parse_key_list(merged.get("GEMINI_API_KEY"), merged.get("GEMINI_API_KEYS"))
+    groq_keys = _parse_key_list(merged.get("GROQ_API_KEY"), merged.get("GROQ_API_KEYS"))
+    openrouter_keys = _parse_key_list(merged.get("OPENROUTER_API_KEY"), merged.get("OPENROUTER_API_KEYS"))
+
     provider_settings = ProviderSettings(
-        gemini_api_key=merged.get("GEMINI_API_KEY", "").strip(),
+        gemini_api_key=gemini_keys[0] if gemini_keys else "",
+        gemini_api_keys=gemini_keys,
         gemini_model=merged.get("GEMINI_MODEL", "").strip() or "gemini-2.5-flash",
-        groq_api_key=merged.get("GROQ_API_KEY", "").strip(),
+        groq_api_key=groq_keys[0] if groq_keys else "",
+        groq_api_keys=groq_keys,
         groq_model=merged.get("GROQ_MODEL", "").strip() or "qwen/qwen3.8-27b",
-        openrouter_api_key=merged.get("OPENROUTER_API_KEY", "").strip(),
+        openrouter_api_key=openrouter_keys[0] if openrouter_keys else "",
+        openrouter_api_keys=openrouter_keys,
         openrouter_model=merged.get("OPENROUTER_MODEL", "").strip() or "openrouter/free",
         openrouter_site_url=merged.get("OPENROUTER_SITE_URL", "").strip(),
         openrouter_app_name=merged.get("OPENROUTER_APP_NAME", "").strip() or "Bot-Member-Zalo",

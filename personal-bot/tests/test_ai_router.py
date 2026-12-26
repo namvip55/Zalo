@@ -4,6 +4,7 @@ import unittest
 
 from app.ai_router import AiExhaustedError, AiRouter, truncate_reply
 from app.config import AiConfig, ProviderSettings
+from app.main import mask_api_key
 
 
 class _FakeResponse:
@@ -161,6 +162,61 @@ class TestAiRouter(unittest.TestCase):
     def test_truncate_reply_strips_think_blocks(self) -> None:
         raw = "<think>phân tích nội bộ\nnhiều dòng</think>\nChào bạn, mình hỗ trợ được gì ạ?"
         self.assertEqual(truncate_reply(raw, 500), "Chào bạn, mình hỗ trợ được gì ạ?")
+
+    def test_groq_multi_key_round_robin_and_per_key_failover(self) -> None:
+        clock = [2000.0]
+        seen_auth: list[str] = []
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            auth = (headers or {}).get("Authorization", "")
+            seen_auth.append(auth)
+            if auth == "Bearer k1" and len(seen_auth) >= 3:
+                return _FakeResponse(429, text="rate limit on k1")
+            return _FakeResponse(200, {"choices": [{"message": {"content": f"ok:{auth}"}}]})
+
+        ps = ProviderSettings(groq_api_key="k1", groq_api_keys=("k1", "k2", "k2"))
+        self.assertEqual(ps.groq_api_keys, ("k1", "k2"))
+        cfg = AiConfig(providers=("groq",), provider_settings=ps)
+        router = AiRouter(cfg, http_post=fake_post, now_fn=lambda: clock[0])
+        self.assertEqual(router.summarize_providers(), "groq x2 (qwen/qwen3.8-27b)")
+
+        # Round-robin alternates k1 -> k2
+        r1 = router.generate_reply(history=[], user_message="1")
+        r2 = router.generate_reply(history=[], user_message="2")
+        self.assertEqual(r1.provider, "groq#1")
+        self.assertEqual(r2.provider, "groq#2")
+
+        # k1 hits 429 -> immediately fails over to k2 in same request
+        r3 = router.generate_reply(history=[], user_message="3")
+        self.assertEqual(r3.provider, "groq#2")
+        self.assertEqual(len(r3.attempts), 1)
+        self.assertEqual(r3.attempts[0].provider, "groq#1")
+
+        # During cooldown, k1 is skipped and k2 answers directly
+        seen_auth.clear()
+        r4 = router.generate_reply(history=[], user_message="4")
+        self.assertEqual(r4.provider, "groq#2")
+        self.assertEqual(seen_auth, ["Bearer k2"])
+
+    def test_all_groq_keys_fail_falls_back_to_gemini(self) -> None:
+        def fake_post(url, headers=None, json=None, timeout=None):
+            if "api.groq.com" in url:
+                return _FakeResponse(429, text="all groq busy")
+            return _FakeResponse(200, {"candidates": [{"content": {"parts": [{"text": "from gemini"}]}}]})
+
+        cfg = AiConfig(
+            providers=("groq", "gemini"),
+            provider_settings=ProviderSettings(groq_api_keys=("k1", "k2"), gemini_api_key="g1"),
+        )
+        router = AiRouter(cfg, http_post=fake_post)
+        res = router.generate_reply(history=[], user_message="hi")
+        self.assertEqual(res.provider, "gemini")
+        self.assertEqual(res.text, "from gemini")
+        self.assertEqual([a.provider for a in res.attempts], ["groq#1", "groq#2"])
+
+    def test_mask_api_key(self) -> None:
+        self.assertEqual(mask_api_key("gsk_1234567890abcd"), "gsk_...abcd")
+        self.assertEqual(mask_api_key("short"), "*****")
 
 
 if __name__ == "__main__":

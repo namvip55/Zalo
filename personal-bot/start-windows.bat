@@ -13,12 +13,23 @@ set "CMD=%~1"
 if not exist "%~dp0.env" (
   if exist "%~dp0.env.example" (
     copy /Y "%~dp0.env.example" "%~dp0.env" >nul
-    echo [setup] Da tao file .env tu .env.example. Hay dien thong tin trong personal-bot\.env.
+    echo [setup] Da tao file .env tu .env.example.
   )
 )
 
 call :ensure_venv
-if errorlevel 1 exit /b 1
+if errorlevel 1 (
+  if "%CMD%"=="" pause
+  exit /b 1
+)
+
+if "%CMD%"=="" goto cmd_start
+if /I "%CMD%"=="start" goto cmd_start
+if /I "%CMD%"=="menu" goto menu
+if /I "%CMD%"=="groq" goto cmd_groq
+if /I "%CMD%"=="groq-keys" goto cmd_groq
+if /I "%CMD%"=="ai-test" goto cmd_ai_test
+if /I "%CMD%"=="import-nvault" goto cmd_import_nvault
 
 if /I "%CMD%"=="setup" (
   echo [setup] Dang cai lai dependencies tu requirements.txt...
@@ -27,11 +38,6 @@ if /I "%CMD%"=="setup" (
   echo ok>"%DEPS_MARKER%"
   echo [setup] Hoan tat.
   exit /b 0
-)
-
-if /I "%CMD%"=="start" (
-  "%VENV_PY%" run.py start
-  exit /b %ERRORLEVEL%
 )
 
 if /I "%CMD%"=="check-session" (
@@ -44,25 +50,25 @@ if /I "%CMD%"=="test" (
   exit /b %ERRORLEVEL%
 )
 
-if /I "%CMD%"=="ai-test" goto cmd_ai_test
-if /I "%CMD%"=="import-nvault" goto cmd_import_nvault
+echo Lenh khong hop le: %CMD%
+echo Dung: start-windows.bat [start ^| menu ^| groq [list^|add^|remove^|test] ^| ai-test [prompt] ^| check-session ^| import-nvault [file] ^| test ^| setup]
+exit /b 1
 
-if not "%CMD%"=="" (
-  echo Lenh khong hop le: %CMD%
-  echo Dung: start-windows.bat [start ^| import-nvault [file] ^| ai-test [prompt] ^| check-session ^| test ^| setup]
-  exit /b 1
-)
-goto menu
+:cmd_start
+"%VENV_PY%" run.py start
+set "RC=%ERRORLEVEL%"
+if "%CMD%"=="" if not "%RC%"=="0" pause
+exit /b %RC%
 
-:cmd_import_nvault
+:cmd_groq
 set "EXTRA_ARGS="
-:collect_nvault_args
+:collect_groq_args
 shift
-if "%~1"=="" goto run_import_nvault
+if "%~1"=="" goto run_groq
 set "EXTRA_ARGS=%EXTRA_ARGS% "%~1""
-goto collect_nvault_args
-:run_import_nvault
-"%VENV_PY%" run.py import-nvault%EXTRA_ARGS%
+goto collect_groq_args
+:run_groq
+"%VENV_PY%" run.py groq-keys%EXTRA_ARGS%
 exit /b %ERRORLEVEL%
 
 :cmd_ai_test
@@ -76,44 +82,61 @@ goto collect_args
 "%VENV_PY%" run.py ai-test%EXTRA_ARGS%
 exit /b %ERRORLEVEL%
 
+:cmd_import_nvault
+set "EXTRA_ARGS="
+:collect_nvault_args
+shift
+if "%~1"=="" goto run_import_nvault
+set "EXTRA_ARGS=%EXTRA_ARGS% "%~1""
+goto collect_nvault_args
+:run_import_nvault
+"%VENV_PY%" run.py import-nvault%EXTRA_ARGS%
+exit /b %ERRORLEVEL%
+
 :menu
 echo.
 echo =================================================
-echo   Personal Zalo AI Auto-Reply (zlapi) - Local
+echo   Personal Zalo AI Auto-Reply (zlapi) - Quan ly
 echo =================================================
 echo   1. Chay bot tu dong tra loi DM (start)
-echo   2. Kiem tra API AI mien phi (ai-test)
-echo   3. Kiem tra phien Zalo ca nhan (check-session)
-echo   4. Mo file cau hinh .env (Notepad)
-echo   5. Chay unit tests (test)
-echo   6. Nhap cookie tu Multi-Account Vault (.nvault)
+echo   2. Quan ly nhieu API key Groq (groq)
+echo   3. Test AI tra loi nhanh (ai-test)
+echo   4. Kiem tra phien Zalo ca nhan (check-session)
+echo   5. Nhap cookie tu Multi-Account Vault (.nvault)
+echo   6. Mo file cau hinh .env (Notepad)
+echo   7. Chay unit tests (test)
 echo   0. Thoat
 echo =================================================
 set "CHOICE="
-set /p "CHOICE=Chon muc (0-6): "
+set /p "CHOICE=Chon muc (0-7): "
 
 if "%CHOICE%"=="1" (
   "%VENV_PY%" run.py start
   pause
   goto menu
 )
-if "%CHOICE%"=="2" goto menu_ai_test
-if "%CHOICE%"=="3" (
+if "%CHOICE%"=="2" (
+  "%VENV_PY%" run.py groq-keys
+  pause
+  goto menu
+)
+if "%CHOICE%"=="3" goto menu_ai_test
+if "%CHOICE%"=="4" (
   "%VENV_PY%" run.py check-session
   pause
   goto menu
 )
-if "%CHOICE%"=="4" (
-  start "" notepad "%~dp0.env"
-  goto menu
-)
 if "%CHOICE%"=="5" (
-  "%VENV_PY%" -m unittest discover -s tests -t . -v
+  "%VENV_PY%" run.py import-nvault
   pause
   goto menu
 )
 if "%CHOICE%"=="6" (
-  "%VENV_PY%" run.py import-nvault
+  start "" notepad "%~dp0.env"
+  goto menu
+)
+if "%CHOICE%"=="7" (
+  "%VENV_PY%" -m unittest discover -s tests -t . -v
   pause
   goto menu
 )
