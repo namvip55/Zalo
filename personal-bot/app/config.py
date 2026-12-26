@@ -78,7 +78,7 @@ class AiConfig:
     send_typing: bool = True
     mark_as_read: bool = True
     quote_message: bool = True
-    human_handover_min: int = 30
+    human_handover_min: int = 10
     context_messages: int = 10
     context_ttl_min: int = 120
     allow_user_reset: bool = True
@@ -279,7 +279,7 @@ def load_config(env_path: str | Path | None = None, base_dir: str | Path | None 
         send_typing=_parse_bool(merged.get("AI_SEND_TYPING"), True),
         mark_as_read=_parse_bool(merged.get("AI_MARK_AS_READ"), True),
         quote_message=_parse_bool(merged.get("AI_QUOTE_MESSAGE"), True),
-        human_handover_min=_parse_int(merged.get("AI_HUMAN_HANDOVER_MIN"), 30, minimum=0, maximum=1440),
+        human_handover_min=_parse_int(merged.get("AI_HUMAN_HANDOVER_MIN"), 10, minimum=0, maximum=1440),
         context_messages=_parse_int(merged.get("AI_CONTEXT_MESSAGES"), 10, minimum=0, maximum=50),
         context_ttl_min=_parse_int(merged.get("AI_CONTEXT_TTL_MIN"), 120, minimum=1, maximum=10080),
         allow_user_reset=_parse_bool(merged.get("AI_ALLOW_USER_RESET"), True),

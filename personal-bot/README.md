@@ -21,7 +21,7 @@ trên **tài khoản Zalo cá nhân** bằng chuỗi **API AI miễn phí có t�
 - **Chống vòng lặp 3 lớp + dedupe**: chặn `uidFrom == "0"`, `author_id == own_uid`,
   tin tự gửi cho chính mình, tin cũ trước lúc khởi động, và dedupe bền vững trong SQLite.
 - **Human Handover**: khi **bạn tự nhắn trả lời** bằng điện thoại/PC, bot ghi nhận nội dung
-  vào lịch sử hội thoại và tự tạm dừng AI cho người đó trong `AI_HUMAN_HANDOVER_MIN` phút (mặc định 30).
+  vào lịch sử hội thoại và tự tạm dừng AI cho người đó trong `AI_HUMAN_HANDOVER_MIN` phút (mặc định 10).
 - **Lệnh điều khiển nhanh ngay trên Zalo**:
   - Bạn (chủ tài khoản) gõ `/ai off` trong đoạn chat → tắt AI vĩnh viễn cho người đó.
   - Bạn gõ `/ai on` → bật lại AI cho người đó.
