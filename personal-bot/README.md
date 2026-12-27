@@ -86,7 +86,31 @@ chmod +x start-local.sh
 ./start-local.sh start
 ```
 
-## Cài đặt nhanh (thủ công / VPS)
+## Đóng gói 1 file đẩy lên VPS (dùng luôn, không cần sửa gì)
+
+Từ Windows PowerShell (trong thư mục gốc dự án):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File personal-bot\scripts\pack-vps-bundle.ps1
+```
+
+Script tạo file `dist/personal-bot-vps-ready.tar.gz` gồm đầy đủ mã nguồn, `scripts/deploy-vps.sh`, `ecosystem.config.cjs`, cùng bản sao `.env`, `cookies.json`, `stickers.json` (tự chuẩn hóa đường dẫn Linux `./data/personal-bot.db`, `./cookies.json`, `./stickers.json` chỉ trong bản đóng gói — **không sửa `.env` máy cá nhân** và không kèm `.venv`/`__pycache__`).
+
+> **Cảnh báo bảo mật**: File `.tar.gz` có chứa API key và cookies Zalo cá nhân — **tuyệt đối không** upload công khai, gửi qua nhóm chat, hoặc commit vào Git.
+
+Upload lên VPS và chạy 1 lệnh:
+
+```bash
+# Từ máy cá nhân
+scp dist/personal-bot-vps-ready.tar.gz root@<IP_VPS>:~/
+
+# Trên VPS (tự cài python3/venv/pip, tạo .venv, cài requirements.txt, chạy test và bật dịch vụ 24/7)
+tar -xzf personal-bot-vps-ready.tar.gz && cd personal-bot && bash scripts/deploy-vps.sh
+```
+
+Script `deploy-vps.sh` tự chọn **systemd** (thêm `--systemd` để ép dùng systemd) hoặc **PM2** (`ecosystem.config.cjs`), fallback `nohup` nếu VPS tối giản. Khi VPS đã chạy, nhớ **đóng bot local** trên máy tính (và tab Zalo Web trùng phiên) để tránh xung đột WebSocket (`cmd=3000`).
+
+## Cài đặt nhanh (thủ công / VPS dùng chung `bot/`)
 
 ```bash
 cd personal-bot

@@ -199,3 +199,21 @@ pm2 logs zalo-personal-ai --lines 50
 ```
 
 Chạy lại `npm run install-cron` sau update là an toàn; script tự thay block cron cũ, không nhân đôi job.
+
+## 8. (Tuỳ chọn) Deploy riêng `personal-bot` bằng 1 file đóng gói sẵn
+
+Nếu chỉ muốn đưa `personal-bot` (AI tự động trả lời DM) lên VPS mà không sửa file thủ công:
+
+```powershell
+# Chạy trên máy Windows
+powershell -ExecutionPolicy Bypass -File personal-bot\scripts\pack-vps-bundle.ps1
+scp dist\personal-bot-vps-ready.tar.gz root@<IP_VPS>:~/
+```
+
+Trên VPS:
+
+```bash
+tar -xzf personal-bot-vps-ready.tar.gz && cd personal-bot && bash scripts/deploy-vps.sh
+```
+
+> **Bảo mật**: `dist/personal-bot-vps-ready.tar.gz` chứa `.env` và `cookies.json` — không chia sẻ công khai hay commit Git (`dist/` đã nằm trong `.gitignore`). Khi VPS đã chạy, tắt bot local / tab Zalo Web trùng phiên để tránh lỗi `cmd=3000`.
