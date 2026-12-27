@@ -1,8 +1,10 @@
 ﻿param(
-    [string]$OutputPath = ""
+    [string]$OutputPath = "",
+    [string]$WindowsZipPath = ""
 )
 
 $ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PersonalBotDir = Split-Path -Parent $ScriptDir
@@ -12,6 +14,12 @@ if ([string]::IsNullOrWhiteSpace($OutputPath)) {
     $OutputPath = Join-Path $RepoRoot "dist\personal-bot-vps-ready.tar.gz"
 } elseif (-not [System.IO.Path]::IsPathRooted($OutputPath)) {
     $OutputPath = Join-Path (Get-Location).Path $OutputPath
+}
+
+if ([string]::IsNullOrWhiteSpace($WindowsZipPath)) {
+    $WindowsZipPath = Join-Path $RepoRoot "dist\personal-bot-windows-vps.zip"
+} elseif (-not [System.IO.Path]::IsPathRooted($WindowsZipPath)) {
+    $WindowsZipPath = Join-Path (Get-Location).Path $WindowsZipPath
 }
 
 $TarCmd = Get-Command tar -ErrorAction SilentlyContinue
@@ -27,6 +35,15 @@ function Write-Utf8LfFile {
         [string]$Content
     )
     $Normalized = $Content -replace "`r`n", "`n" -replace "`r", "`n"
+    [System.IO.File]::WriteAllText($Path, $Normalized, $Utf8NoBom)
+}
+
+function Write-Utf8CrlfFile {
+    param(
+        [string]$Path,
+        [string]$Content
+    )
+    $Normalized = ($Content -replace "`r`n", "`n" -replace "`r", "`n") -replace "`n", "`r`n"
     [System.IO.File]::WriteAllText($Path, $Normalized, $Utf8NoBom)
 }
 
@@ -52,107 +69,141 @@ function Copy-CleanTree {
     }
 }
 
-$StagingRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("personal-bot-vps-" + [guid]::NewGuid().ToString("N"))
-$StagedBot = Join-Path $StagingRoot "personal-bot"
+function Build-NormalizedEnv {
+    param([string]$SourceEnvPath)
+    $RawEnv = [System.IO.File]::ReadAllText($SourceEnvPath, [System.Text.Encoding]::UTF8)
+    $Lines = ($RawEnv -replace "`r`n", "`n" -replace "`r", "`n") -split "`n"
+    $Overrides = [ordered]@{
+        "SQLITE_DB_PATH"             = "./data/personal-bot.db"
+        "PERSONAL_ZALO_COOKIES_PATH" = "./cookies.json"
+        "AI_STICKERS_PATH"           = "./stickers.json"
+    }
+    $SeenKeys = @{}
+    $OutLines = New-Object System.Collections.Generic.List[string]
+    foreach ($Line in $Lines) {
+        $Matched = $false
+        foreach ($Key in $Overrides.Keys) {
+            if ($Line -match ("^\s*" + [regex]::Escape($Key) + "\s*=")) {
+                if (-not $SeenKeys.ContainsKey($Key)) {
+                    $OutLines.Add("$Key=$($Overrides[$Key])")
+                    $SeenKeys[$Key] = $true
+                }
+                $Matched = $true
+                break
+            }
+        }
+        if (-not $Matched) {
+            $OutLines.Add($Line)
+        }
+    }
+    foreach ($Key in $Overrides.Keys) {
+        if (-not $SeenKeys.ContainsKey($Key)) {
+            $OutLines.Add("$Key=$($Overrides[$Key])")
+        }
+    }
+    return ($OutLines -join "`n").TrimEnd("`n") + "`n"
+}
+
+function Copy-RuntimeFiles {
+    param(
+        [string]$DestBotDir,
+        [string]$NormalizedEnvContent
+    )
+    if ($null -ne $NormalizedEnvContent) {
+        Write-Utf8LfFile -Path (Join-Path $DestBotDir ".env") -Content $NormalizedEnvContent
+    }
+    foreach ($RuntimeFile in @("cookies.json", "stickers.json")) {
+        $Src = Join-Path $PersonalBotDir $RuntimeFile
+        if (Test-Path $Src) {
+            Copy-Item -Force -Path $Src -Destination (Join-Path $DestBotDir $RuntimeFile)
+        }
+    }
+}
+
+$SessionGuid = [guid]::NewGuid().ToString("N")
+$LinuxStageRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("personal-bot-linux-" + $SessionGuid)
+$LinuxStagedBot = Join-Path $LinuxStageRoot "personal-bot"
+$WinStageRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("personal-bot-win-" + $SessionGuid)
+$WinStagedBot = Join-Path $WinStageRoot "personal-bot"
 
 try {
-    New-Item -ItemType Directory -Force -Path $StagedBot | Out-Null
-    New-Item -ItemType Directory -Force -Path (Join-Path $StagedBot "scripts") | Out-Null
+    $HasEnv = Test-Path (Join-Path $PersonalBotDir ".env")
+    $HasCookies = Test-Path (Join-Path $PersonalBotDir "cookies.json")
+    $HasStickers = Test-Path (Join-Path $PersonalBotDir "stickers.json")
+    $NormalizedEnv = $null
+    if ($HasEnv) {
+        $NormalizedEnv = Build-NormalizedEnv -SourceEnvPath (Join-Path $PersonalBotDir ".env")
+    }
+
+    # --- 1. Stage Linux bundle (.tar.gz) ---
+    New-Item -ItemType Directory -Force -Path $LinuxStagedBot | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $LinuxStagedBot "scripts") | Out-Null
 
     foreach ($DirName in @("app", "zlapi", "tests")) {
         $SrcDir = Join-Path $PersonalBotDir $DirName
         if (-not (Test-Path $SrcDir)) {
             throw "Thiếu thư mục bắt buộc: $SrcDir"
         }
-        Copy-CleanTree -SourceDir $SrcDir -DestDir (Join-Path $StagedBot $DirName)
+        Copy-CleanTree -SourceDir $SrcDir -DestDir (Join-Path $LinuxStagedBot $DirName)
     }
 
-    $RootFiles = @(
-        "requirements.txt",
-        "run.py",
-        "ecosystem.config.cjs",
-        "start-local.sh",
-        ".env.example",
-        "README.md"
-    )
-    foreach ($FileName in $RootFiles) {
+    foreach ($FileName in @("requirements.txt", "run.py", "ecosystem.config.cjs", "start-local.sh", ".env.example", "README.md")) {
         $SrcFile = Join-Path $PersonalBotDir $FileName
         if (-not (Test-Path $SrcFile)) {
             throw "Thiếu file bắt buộc: $SrcFile"
         }
-        Copy-Item -Force -Path $SrcFile -Destination (Join-Path $StagedBot $FileName)
+        Copy-Item -Force -Path $SrcFile -Destination (Join-Path $LinuxStagedBot $FileName)
     }
 
-    $DeployScriptSrc = Join-Path $PersonalBotDir "scripts\deploy-vps.sh"
-    if (-not (Test-Path $DeployScriptSrc)) {
-        throw "Thiếu script triển khai VPS: $DeployScriptSrc"
+    $DeployShSrc = Join-Path $PersonalBotDir "scripts\deploy-vps.sh"
+    if (-not (Test-Path $DeployShSrc)) {
+        throw "Thiếu script triển khai Linux VPS: $DeployShSrc"
     }
-    $DeployScriptDst = Join-Path $StagedBot "scripts\deploy-vps.sh"
-    Copy-Item -Force -Path $DeployScriptSrc -Destination $DeployScriptDst
+    Copy-Item -Force -Path $DeployShSrc -Destination (Join-Path $LinuxStagedBot "scripts\deploy-vps.sh")
 
-    # Force pure LF (\n) for shell scripts inside staged bundle
     foreach ($ShRel in @("scripts\deploy-vps.sh", "start-local.sh")) {
-        $ShPath = Join-Path $StagedBot $ShRel
+        $ShPath = Join-Path $LinuxStagedBot $ShRel
         if (Test-Path $ShPath) {
             $ShText = [System.IO.File]::ReadAllText($ShPath, [System.Text.Encoding]::UTF8)
             Write-Utf8LfFile -Path $ShPath -Content $ShText
         }
     }
+    Copy-RuntimeFiles -DestBotDir $LinuxStagedBot -NormalizedEnvContent $NormalizedEnv
 
-    # Copy local runtime files without modifying originals
-    $HasEnv = $false
-    $HasCookies = $false
-    $HasStickers = $false
+    # --- 2. Stage Windows VPS bundle (.zip) ---
+    New-Item -ItemType Directory -Force -Path $WinStagedBot | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $WinStagedBot "scripts") | Out-Null
 
-    $EnvSrc = Join-Path $PersonalBotDir ".env"
-    if (Test-Path $EnvSrc) {
-        $HasEnv = $true
-        $RawEnv = [System.IO.File]::ReadAllText($EnvSrc, [System.Text.Encoding]::UTF8)
-        $Lines = ($RawEnv -replace "`r`n", "`n" -replace "`r", "`n") -split "`n"
-        $Overrides = [ordered]@{
-            "SQLITE_DB_PATH"             = "./data/personal-bot.db"
-            "PERSONAL_ZALO_COOKIES_PATH" = "./cookies.json"
-            "AI_STICKERS_PATH"           = "./stickers.json"
-        }
-        $SeenKeys = @{}
-        $OutLines = New-Object System.Collections.Generic.List[string]
-        foreach ($Line in $Lines) {
-            $Matched = $false
-            foreach ($Key in $Overrides.Keys) {
-                if ($Line -match ("^\s*" + [regex]::Escape($Key) + "\s*=")) {
-                    if (-not $SeenKeys.ContainsKey($Key)) {
-                        $OutLines.Add("$Key=$($Overrides[$Key])")
-                        $SeenKeys[$Key] = $true
-                    }
-                    $Matched = $true
-                    break
-                }
-            }
-            if (-not $Matched) {
-                $OutLines.Add($Line)
-            }
-        }
-        foreach ($Key in $Overrides.Keys) {
-            if (-not $SeenKeys.ContainsKey($Key)) {
-                $OutLines.Add("$Key=$($Overrides[$Key])")
-            }
-        }
-        $StagedEnvContent = ($OutLines -join "`n").TrimEnd("`n") + "`n"
-        Write-Utf8LfFile -Path (Join-Path $StagedBot ".env") -Content $StagedEnvContent
+    foreach ($DirName in @("app", "zlapi", "tests")) {
+        Copy-CleanTree -SourceDir (Join-Path $PersonalBotDir $DirName) -DestDir (Join-Path $WinStagedBot $DirName)
     }
 
-    $CookiesSrc = Join-Path $PersonalBotDir "cookies.json"
-    if (Test-Path $CookiesSrc) {
-        $HasCookies = $true
-        Copy-Item -Force -Path $CookiesSrc -Destination (Join-Path $StagedBot "cookies.json")
+    foreach ($FileName in @("requirements.txt", "run.py", ".env.example", "README.md", "start-windows.bat", "manage-windows.bat", "deploy-windows-vps.bat")) {
+        $SrcFile = Join-Path $PersonalBotDir $FileName
+        if (-not (Test-Path $SrcFile)) {
+            throw "Thiếu file bắt buộc cho gói Windows: $SrcFile"
+        }
+        Copy-Item -Force -Path $SrcFile -Destination (Join-Path $WinStagedBot $FileName)
     }
 
-    $StickersSrc = Join-Path $PersonalBotDir "stickers.json"
-    if (Test-Path $StickersSrc) {
-        $HasStickers = $true
-        Copy-Item -Force -Path $StickersSrc -Destination (Join-Path $StagedBot "stickers.json")
+    foreach ($PsFile in @("deploy-windows-vps.ps1", "autostart-windows.ps1")) {
+        $SrcPs = Join-Path $PersonalBotDir ("scripts\" + $PsFile)
+        if (-not (Test-Path $SrcPs)) {
+            throw "Thiếu script PowerShell bắt buộc cho gói Windows: $SrcPs"
+        }
+        Copy-Item -Force -Path $SrcPs -Destination (Join-Path $WinStagedBot ("scripts\" + $PsFile))
     }
 
+    foreach ($BatRel in @("start-windows.bat", "manage-windows.bat", "deploy-windows-vps.bat")) {
+        $BatPath = Join-Path $WinStagedBot $BatRel
+        if (Test-Path $BatPath) {
+            $BatText = [System.IO.File]::ReadAllText($BatPath, [System.Text.Encoding]::UTF8)
+            Write-Utf8CrlfFile -Path $BatPath -Content $BatText
+        }
+    }
+    Copy-RuntimeFiles -DestBotDir $WinStagedBot -NormalizedEnvContent $NormalizedEnv
+
+    # --- 3. Pack Linux .tar.gz ---
     $OutDir = Split-Path -Parent $OutputPath
     if (-not [string]::IsNullOrWhiteSpace($OutDir)) {
         New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -160,31 +211,48 @@ try {
     if (Test-Path $OutputPath) {
         Remove-Item -Force -Path $OutputPath
     }
-
-    & $TarCmd.Source -czf $OutputPath -C $StagingRoot personal-bot
+    & $TarCmd.Source -czf $OutputPath -C $LinuxStageRoot personal-bot
     if ($LASTEXITCODE -ne 0) {
         throw "Lệnh tar thất bại (exit code $LASTEXITCODE)."
     }
 
-    $FileInfo = Get-Item -Path $OutputPath
-    $SizeKb = [math]::Round($FileInfo.Length / 1024, 1)
+    # --- 4. Pack Windows .zip ---
+    $ZipDir = Split-Path -Parent $WindowsZipPath
+    if (-not [string]::IsNullOrWhiteSpace($ZipDir)) {
+        New-Item -ItemType Directory -Force -Path $ZipDir | Out-Null
+    }
+    if (Test-Path $WindowsZipPath) {
+        Remove-Item -Force -Path $WindowsZipPath
+    }
+    [System.IO.Compression.ZipFile]::CreateFromDirectory(
+        $WinStageRoot,
+        $WindowsZipPath,
+        [System.IO.Compression.CompressionLevel]::Optimal,
+        $false
+    )
 
-    Write-Host "Đã đóng gói bundle VPS thành công!" -ForegroundColor Green
-    Write-Host "  File          : $($FileInfo.FullName)"
-    Write-Host "  Dung lượng    : $SizeKb KB"
-    Write-Host "  .env          : $HasEnv (đã chuẩn hóa đường dẫn Linux trong bản đóng gói; không sửa .env máy này)"
-    Write-Host "  cookies.json  : $HasCookies"
-    Write-Host "  stickers.json : $HasStickers"
+    $TarInfo = Get-Item -Path $OutputPath
+    $TarKb = [math]::Round($TarInfo.Length / 1024, 1)
+    $ZipInfo = Get-Item -Path $WindowsZipPath
+    $ZipKb = [math]::Round($ZipInfo.Length / 1024, 1)
+
+    Write-Host "Đã đóng gói đủ 2 bản VPS thành công!" -ForegroundColor Green
+    Write-Host "  Windows VPS (.zip)   : $($ZipInfo.FullName) ($ZipKb KB)"
+    Write-Host "  Linux VPS (.tar.gz)  : $($TarInfo.FullName) ($TarKb KB)"
+    Write-Host "  .env                 : $HasEnv (đã chuẩn hóa đường dẫn tương đối trong bản đóng gói; không sửa .env máy này)"
+    Write-Host "  cookies.json         : $HasCookies"
+    Write-Host "  stickers.json        : $HasStickers"
     Write-Host ""
-    Write-Host "CẢNH BÁO BẢO MẬT: File .tar.gz chứa .env và cookies.json — TUYỆT ĐỐI không gửi/upload công khai." -ForegroundColor Yellow
+    Write-Host "CẢNH BÁO BẢO MẬT: Cả 2 file chứa .env và cookies.json — TUYỆT ĐỐI không gửi/upload công khai." -ForegroundColor Yellow
     Write-Host ""
-    Write-Host "1) Upload lên VPS:"
-    Write-Host "   scp `"$($FileInfo.FullName)`" root@<IP_VPS>:~/"
-    Write-Host "2) Giải nén & chạy tự động trên VPS:"
-    Write-Host "   tar -xzf personal-bot-vps-ready.tar.gz && cd personal-bot && bash scripts/deploy-vps.sh"
+    Write-Host "[Windows VPS] Copy file .zip qua RDP -> Giải nén (Extract All) -> nhấp đúp deploy-windows-vps.bat"
+    Write-Host "[Linux VPS]   scp `"$($TarInfo.FullName)`" root@<IP_VPS>:~/"
+    Write-Host "              tar -xzf personal-bot-vps-ready.tar.gz && cd personal-bot && bash scripts/deploy-vps.sh"
 }
 finally {
-    if (Test-Path $StagingRoot) {
-        Remove-Item -Recurse -Force -Path $StagingRoot -ErrorAction SilentlyContinue
+    foreach ($Dir in @($LinuxStageRoot, $WinStageRoot)) {
+        if (Test-Path $Dir) {
+            Remove-Item -Recurse -Force -Path $Dir -ErrorAction SilentlyContinue
+        }
     }
 }

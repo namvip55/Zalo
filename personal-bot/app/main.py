@@ -5,6 +5,7 @@ import getpass
 import hashlib
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import signal
 import sys
@@ -40,12 +41,42 @@ def _configure_utf8_stdio() -> None:
                 pass
 
 
-def _configure_logging() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
+def _configure_logging(log_file: str | None = None) -> None:
+    fmt = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    datefmt = "%Y-%m-%d %H:%M:%S"
+    formatter = logging.Formatter(fmt=fmt, datefmt=datefmt)
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    if not root.handlers:
+        stream_handler = logging.StreamHandler()
+        stream_handler.setFormatter(formatter)
+        root.addHandler(stream_handler)
+    target_log = (log_file or os.environ.get("PERSONAL_BOT_LOG_FILE") or "").strip()
+    if target_log:
+        log_path = Path(target_log)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        resolved = str(log_path.resolve())
+        already_attached = any(
+            isinstance(h, RotatingFileHandler) and getattr(h, "baseFilename", "") == resolved
+            for h in root.handlers
+        )
+        if not already_attached:
+            file_handler = RotatingFileHandler(
+                resolved,
+                maxBytes=5 * 1024 * 1024,
+                backupCount=3,
+                encoding="utf-8",
+            )
+            file_handler.setFormatter(formatter)
+            root.addHandler(file_handler)
+
+
+def _extract_start_log_file(args: list[str]) -> str | None:
+    parser = argparse.ArgumentParser(prog="start", add_help=False)
+    parser.add_argument("--log-file", default="")
+    known, _unknown = parser.parse_known_args(args)
+    val = (known.log_file or "").strip()
+    return val or None
 
 
 def _idle_forever(reason: str) -> int:
@@ -341,7 +372,11 @@ def _start_terminal_hotkeys(bot, stop_event: threading.Event, on_interrupt) -> N
     threading.Thread(target=_loop, name="terminal-hotkeys", daemon=True).start()
 
 
-def _cmd_start() -> int:
+def _cmd_start(args: list[str] | None = None) -> int:
+    if args:
+        log_file = _extract_start_log_file(args)
+        if log_file:
+            _configure_logging(log_file=log_file)
     logger = logging.getLogger("personal-bot")
     config = load_config()
     router = AiRouter(config.ai)
@@ -395,6 +430,15 @@ def _cmd_start() -> int:
         signal.signal(signal.SIGTERM, _shutdown)
 
     logger.info("Đã đăng nhập tài khoản cá nhân UID=%s. Đang lắng nghe DM 1-1...", bot.uid)
+    logger.info(
+        "Lệnh điều khiển từ xa trong Zalo 'Cloud của tôi' (My Documents): "
+        "/bot on | /bot off | /bot resume | /bot status | /bot help"
+    )
+    if bot.engine.global_paused:
+        logger.warning(
+            "[trạng thái] Bot đang ở chế độ TẮT toàn cục (lưu từ lệnh /bot off trước đó). "
+            "Gõ /bot on trong My Documents (hoặc bấm [R]/[P]) để bật lại."
+        )
     _start_terminal_hotkeys(bot, stop_event, _stop_runtime)
     try:
         bot.listen(
@@ -560,7 +604,7 @@ def _print_usage() -> None:
         """Personal Zalo AI Auto-Reply (Its-VrxxDev/zlapi)
 
 Cách dùng:
-  python run.py start                             # chạy bot tự động trả lời DM 1-1 (tài khoản cá nhân)
+  python run.py start [--log-file path]           # chạy bot tự động trả lời DM 1-1 (tài khoản cá nhân)
   python run.py groq [list|add|remove|test]       # quản lý nhiều API key Groq (xoay vòng + fallback)
   python run.py stickers [list|rename|remove]     # quản lý sticker yêu thích đã bắt từ 'Cloud của tôi'
   python run.py import-nvault [file.nvault]       # nhập cookies/IMEI từ Multi-Account Vault (.nvault)
@@ -572,12 +616,13 @@ Cách dùng:
 
 def main(argv: list[str] | None = None) -> int:
     _configure_utf8_stdio()
-    _configure_logging()
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else ""
+    log_file = _extract_start_log_file(args[1:]) if cmd == "start" else None
+    _configure_logging(log_file=log_file)
 
     if cmd == "start":
-        return _cmd_start()
+        return _cmd_start(args[1:])
     if cmd in ("groq-keys", "groq"):
         return _cmd_groq_keys(args[1:])
     if cmd in ("stickers", "sticker"):

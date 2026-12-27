@@ -205,15 +205,22 @@ Chạy lại `npm run install-cron` sau update là an toàn; script tự thay bl
 Nếu chỉ muốn đưa `personal-bot` (AI tự động trả lời DM) lên VPS mà không sửa file thủ công:
 
 ```powershell
-# Chạy trên máy Windows
+# Chạy trên máy Windows (tạo cả .zip cho Windows VPS và .tar.gz cho Linux VPS)
 powershell -ExecutionPolicy Bypass -File personal-bot\scripts\pack-vps-bundle.ps1
-scp dist\personal-bot-vps-ready.tar.gz root@<IP_VPS>:~/
 ```
 
-Trên VPS:
+**Windows VPS (RDP)**: copy `dist\personal-bot-windows-vps.zip` vào VPS → **Extract All** → nhấp đúp `deploy-windows-vps.bat` (tự cài Python 3.12 nếu thiếu, `.venv`, thư viện, test và đăng ký Scheduled Task `ZaloPersonalAI` chạy 24/7).
+
+**Linux VPS (SSH)**:
+
+```powershell
+scp dist\personal-bot-vps-ready.tar.gz root@<IP_VPS>:~/
+```
 
 ```bash
 tar -xzf personal-bot-vps-ready.tar.gz && cd personal-bot && bash scripts/deploy-vps.sh
 ```
 
-> **Bảo mật**: `dist/personal-bot-vps-ready.tar.gz` chứa `.env` và `cookies.json` — không chia sẻ công khai hay commit Git (`dist/` đã nằm trong `.gitignore`). Khi VPS đã chạy, tắt bot local / tab Zalo Web trùng phiên để tránh lỗi `cmd=3000`.
+Bật/tắt từ xa ngay trong Zalo **`Cloud của tôi` (`My Documents`)**: `/bot on`, `/bot off`, `/bot resume`, `/bot status`, `/bot help`.
+
+> **Bảo mật**: Cả 2 file trong `dist/` chứa `.env` và `cookies.json` — không chia sẻ công khai hay commit Git (`dist/` đã nằm trong `.gitignore`). Khi VPS đã chạy, tắt bot local / tab Zalo Web trùng phiên để tránh lỗi `cmd=3000`.

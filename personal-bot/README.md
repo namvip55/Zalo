@@ -23,9 +23,16 @@ trên **tài khoản Zalo cá nhân** bằng chuỗi **API AI miễn phí có t�
 - **Human Handover**: khi **bạn tự nhắn trả lời** bằng điện thoại/PC, bot ghi nhận nội dung
   vào lịch sử hội thoại và tự tạm dừng AI cho người đó trong `AI_HUMAN_HANDOVER_MIN` phút (mặc định 10).
 - **Lệnh điều khiển nhanh ngay trên Zalo**:
-  - Bạn (chủ tài khoản) gõ `/ai off` trong đoạn chat → tắt AI vĩnh viễn cho người đó.
-  - Bạn gõ `/ai on` → bật lại AI cho người đó.
-  - Người nhắn gõ `/reset` hoặc `/clear` → làm mới ngữ cảnh trò chuyện (nếu `AI_ALLOW_USER_RESET=1`).
+  - **Trong `Cloud của tôi` (`My Documents`)** — điều khiển toàn cục từ điện thoại/máy khác (lưu bền vào SQLite kể cả khi restart VPS):
+    - `/bot on` (hoặc `/bot bat`, `/ai on`) — bật bot tự động trả lời toàn cục.
+    - `/bot off` (hoặc `/bot tat`, `/ai off`) — tắt bot toàn cục.
+    - `/bot resume` (hoặc `/bot now`) — bật lại ngay & gỡ hết chờ handover 10 phút / tắt riêng.
+    - `/bot status` (hoặc `/bot`) — xem trạng thái, số handover chờ, lượt trả lời hôm nay, số sticker.
+    - `/bot help` — hiện bảng lệnh nhanh.
+  - **Trong từng đoạn chat với người khác**:
+    - Bạn (chủ tài khoản) gõ `/ai off` → tắt AI vĩnh viễn cho người đó.
+    - Bạn gõ `/ai on` → bật lại AI cho người đó.
+    - Người nhắn gõ `/reset` hoặc `/clear` → làm mới ngữ cảnh trò chuyện (nếu `AI_ALLOW_USER_RESET=1`).
 - **Phím tắt ngay trong terminal Windows đang chạy bot**:
   - **`R`**: kích hoạt lại AI **ngay lập tức** (xóa mọi thời gian chờ handover / tắt thủ công).
   - **`P`**: tạm dừng / bật lại AI toàn cục.
@@ -94,17 +101,26 @@ Từ Windows PowerShell (trong thư mục gốc dự án):
 powershell -ExecutionPolicy Bypass -File personal-bot\scripts\pack-vps-bundle.ps1
 ```
 
-Script tạo file `dist/personal-bot-vps-ready.tar.gz` gồm đầy đủ mã nguồn, `scripts/deploy-vps.sh`, `ecosystem.config.cjs`, cùng bản sao `.env`, `cookies.json`, `stickers.json` (tự chuẩn hóa đường dẫn Linux `./data/personal-bot.db`, `./cookies.json`, `./stickers.json` chỉ trong bản đóng gói — **không sửa `.env` máy cá nhân** và không kèm `.venv`/`__pycache__`).
+Script tạo **2 bản đóng gói** gồm đầy đủ mã nguồn, installer tự động, cùng bản sao `.env`, `cookies.json`, `stickers.json` (tự chuẩn hóa đường dẫn tương đối `./data/personal-bot.db`, `./cookies.json`, `./stickers.json` chỉ trong bản đóng gói — **không sửa `.env` máy cá nhân** và không kèm `.venv`/`__pycache__`):
 
-> **Cảnh báo bảo mật**: File `.tar.gz` có chứa API key và cookies Zalo cá nhân — **tuyệt đối không** upload công khai, gửi qua nhóm chat, hoặc commit vào Git.
+- **Windows VPS (`.zip`)**: `dist/personal-bot-windows-vps.zip`
+- **Linux VPS (`.tar.gz`)**: `dist/personal-bot-vps-ready.tar.gz`
 
-Upload lên VPS và chạy 1 lệnh:
+> **Cảnh báo bảo mật**: Cả 2 file có chứa API key và cookies Zalo cá nhân — **tuyệt đối không** upload công khai, gửi qua nhóm chat, hoặc commit vào Git.
+
+### Windows VPS (1-click qua RDP)
+
+1. Copy file `dist\personal-bot-windows-vps.zip` vào màn hình VPS qua RDP.
+2. Chuột phải → **Extract All...** (giải nén ra thư mục `personal-bot`).
+3. Nhấp đúp **`deploy-windows-vps.bat`** — tự cài Python 3.12 (nếu thiếu), tạo `.venv`, cài `requirements.txt`, chạy unit tests và đăng ký Windows Scheduled Task **`ZaloPersonalAI`** chạy 24/7 (tự chạy lại khi reboot VPS, không giới hạn 72h).
+
+### Linux VPS (2 lệnh)
 
 ```bash
 # Từ máy cá nhân
 scp dist/personal-bot-vps-ready.tar.gz root@<IP_VPS>:~/
 
-# Trên VPS (tự cài python3/venv/pip, tạo .venv, cài requirements.txt, chạy test và bật dịch vụ 24/7)
+# Trên VPS (tự cài python3/venv/pip + ca-certificates, tạo .venv, cài requirements.txt, chạy test và bật dịch vụ 24/7)
 tar -xzf personal-bot-vps-ready.tar.gz && cd personal-bot && bash scripts/deploy-vps.sh
 ```
 

@@ -383,6 +383,134 @@ class TestDmGuards(unittest.TestCase):
         self.assertIn("ĐANG BẬT", summary)
         self.assertIn("đã trả lời hôm nay=1", summary)
 
+    def _make_cloud_engine(self, **ai_overrides) -> DmReplyEngine:
+        defaults = dict(
+            enabled=True,
+            dry_run=False,
+            debounce_ms=0,
+            reply_delay_ms=0,
+            user_cooldown_ms=0,
+            human_handover_min=10,
+            max_replies_per_day=300,
+            max_replies_per_user_day=50,
+            provider_settings=ProviderSettings(gemini_api_key="dummy"),
+        )
+        defaults.update(ai_overrides)
+        cfg = AppConfig(db_path=str(self.db_path), zalo=ZaloConfig(), ai=AiConfig(**defaults))
+        return DmReplyEngine(
+            config=cfg,
+            db=self.db,
+            ai_router=self.router,
+            transport=self.transport,
+            own_uid="999",
+            cloud_thread_id="cloud-888",
+            started_at_ms=self.clock_ms,
+            sleep_fn=lambda _s: None,
+            now_ms_fn=lambda: self.clock_ms,
+            jitter_fn=lambda: 0,
+        )
+
+    def _deliver_cloud(self, engine, mid, message, ts_ms=None, msg_obj=None):
+        self.clock_ms += 10
+        obj = msg_obj or _msg_obj(uid_from="0", ts_ms=self.clock_ms if ts_ms is None else ts_ms)
+        engine.on_incoming_message(
+            mid=mid,
+            author_id="999",
+            message=message,
+            message_object=obj,
+            thread_id="cloud-888",
+            thread_type=SimpleNamespace(name="USER"),
+        )
+
+    def test_cloud_off_on_persist_across_restart_and_cancel_pending(self) -> None:
+        engine = self._make_cloud_engine(debounce_ms=60_000)
+        self.addCleanup(engine.shutdown)
+        self._deliver(engine, "pend-1", "Chờ reply")
+        self._deliver_cloud(engine, "c-off", "/bot off")
+
+        self.assertTrue(engine.global_paused)
+        self.assertEqual(self.db.get_bot_state("ai_global_paused"), "1")
+        self.assertEqual(len(self.transport.sent), 1)
+        self.assertEqual(self.transport.sent[0]["thread_id"], "cloud-888")
+        self.assertIn("TẮT", self.transport.sent[0]["text"])
+
+        # Pending batch must have been canceled by /bot off
+        engine.flush_thread("111")
+        self.assertEqual(self.router.calls, [])
+
+        # Confirmation echo must be ignored
+        echo_mid = self.transport.sent[0]["msg_id"]
+        echo_text = self.transport.sent[0]["text"]
+        self._deliver_cloud(engine, echo_mid, echo_text)
+        self.assertEqual(len(self.transport.sent), 1)
+
+        # Restart simulation: new DmReplyEngine loads persisted pause from SQLite
+        restarted = self._make_cloud_engine()
+        self.assertTrue(restarted.global_paused)
+        self._deliver(restarted, "u-while-off", "Có đó không?")
+        self.assertEqual(len(self.transport.sent), 1)
+
+        # /bot bat (Vietnamese alias) re-enables and clears DB flag
+        self._deliver_cloud(restarted, "c-on", "/bot bat")
+        self.assertFalse(restarted.global_paused)
+        self.assertIsNone(self.db.get_bot_state("ai_global_paused"))
+        self.assertIn("BẬT", self.transport.sent[-1]["text"])
+
+        # /bot tat also disables
+        self._deliver_cloud(restarted, "c-tat", "/bot tat")
+        self.assertTrue(restarted.global_paused)
+        self.assertEqual(self.db.get_bot_state("ai_global_paused"), "1")
+
+    def test_cloud_resume_status_and_help_commands(self) -> None:
+        engine = self._make_cloud_engine()
+        self._deliver(engine, "owner-1", "Anh nhắn tay", owner=True)
+        self.clock_ms += 10
+        engine.on_incoming_message(
+            mid="off-2", author_id="999", message="/ai off",
+            message_object=_msg_obj(uid_from="0", ts_ms=self.clock_ms),
+            thread_id="222", thread_type=SimpleNamespace(name="USER"),
+        )
+        self._deliver_cloud(engine, "c-off", "/bot off")
+        self._deliver_cloud(engine, "c-on", "/bot on")
+        self.assertIn("2 đoạn chat", self.transport.sent[-1]["text"])
+
+        self._deliver_cloud(engine, "c-off-2", "/bot off")
+        self._deliver_cloud(engine, "c-res", "/bot resume")
+        self.assertFalse(engine.global_paused)
+        self.assertIsNone(self.db.get_bot_state("ai_global_paused"))
+        self.assertIn("gỡ 2 trạng thái", self.transport.sent[-1]["text"])
+
+        self._deliver_cloud(engine, "c-st", "/bot status")
+        self.assertIn("ĐANG BẬT", self.transport.sent[-1]["text"])
+        self.assertIn("handover đang chờ=0", self.transport.sent[-1]["text"])
+
+        self._deliver_cloud(engine, "c-help", "/bot help")
+        self.assertIn("/bot on", self.transport.sent[-1]["text"])
+        self.assertIn("/bot off", self.transport.sent[-1]["text"])
+        self.assertIn("/bot resume", self.transport.sent[-1]["text"])
+
+    def test_cloud_ignores_notes_and_stale_commands_and_captures_stickers(self) -> None:
+        stickers_path = Path(self.tmp.name) / "stickers.json"
+        engine = self._make_cloud_engine(stickers_path=str(stickers_path))
+        self._deliver_cloud(engine, "note-1", "nhớ gửi báo cáo")
+        self._deliver_cloud(engine, "note-2", "/etc/hosts")
+        self._deliver_cloud(engine, "stale-off", "/bot off", ts_ms=self.clock_ms - 60_000)
+        self.assertFalse(engine.global_paused)
+        self.assertEqual(self.transport.sent, [])
+
+        # Sticker dropped in Cloud của tôi is still captured cleanly
+        sticker_obj = SimpleNamespace(
+            uidFrom="0",
+            ts=str(self.clock_ms),
+            cliMsgId="cli-stk",
+            dName="Nam",
+            msgType="chat.sticker",
+            content={"id": 12345, "catId": 678, "type": 3},
+        )
+        self._deliver_cloud(engine, "stk-1", {"id": 12345, "catId": 678, "type": 3}, msg_obj=sticker_obj)
+        self.assertEqual(len(engine.sticker_store.list_entries()), 1)
+        self.assertEqual(self.transport.sent, [])
+
 
 if __name__ == "__main__":
     unittest.main()

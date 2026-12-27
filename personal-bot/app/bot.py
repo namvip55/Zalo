@@ -30,6 +30,21 @@ _NAME_CACHE_TTL_SEC = 24 * 3600.0
 _RESET_COMMANDS = frozenset({"/reset", "/clear"})
 _RESET_REPLY_TEXT = "Đã làm mới ngữ cảnh trò chuyện. Bạn cần hỗ trợ gì tiếp ạ?"
 _WS_HEARTBEAT_INTERVAL_SEC = 25.0
+_GLOBAL_PAUSED_STATE_KEY = "ai_global_paused"
+_CLOUD_OFF_COMMANDS = frozenset({"/bot off", "/bot tat", "/bot tắt", "/ai off"})
+_CLOUD_ON_COMMANDS = frozenset({"/bot on", "/bot bat", "/bot bật", "/ai on"})
+_CLOUD_RESUME_COMMANDS = frozenset({"/bot resume", "/bot now", "/bot r", "/ai resume"})
+_CLOUD_STATUS_COMMANDS = frozenset({"/bot status", "/bot st", "/bot", "/ai status"})
+_CLOUD_HELP_COMMANDS = frozenset({"/bot help", "/bot ?", "/ai help"})
+_CLOUD_HELP_TEXT = (
+    "🤖 Lệnh điều khiển bot (My Documents):\n"
+    "• /bot on (hoặc /bot bat) — Bật bot toàn cục\n"
+    "• /bot off (hoặc /bot tat) — Tắt bot toàn cục\n"
+    "• /bot resume — Bật ngay & gỡ hết chờ handover 10p\n"
+    "• /bot status — Xem trạng thái & lượt trả lời hôm nay\n"
+    "• /bot help — Hiện bảng lệnh này\n"
+    "(Thả sticker vào đây để bot tự lưu sticker yêu thích.)"
+)
 
 
 def build_zalo_ws_heartbeat(now_ms: int, req_seq: int) -> bytes:
@@ -161,7 +176,7 @@ class DmReplyEngine:
         self._pending_batches: dict[str, list[_PendingMessage]] = {}
         self._timers: dict[str, threading.Timer] = {}
         self._thread_locks: dict[str, threading.Lock] = {}
-        self.global_paused: bool = False
+        self.global_paused: bool = self.db.get_bot_state(_GLOBAL_PAUSED_STATE_KEY) == "1"
 
     def _get_thread_lock(self, thread_id: str) -> threading.Lock:
         with self._state_lock:
@@ -257,9 +272,29 @@ class DmReplyEngine:
                 pass
         return None
 
+    def _set_global_paused_locked(self, paused: bool) -> bool:
+        self.global_paused = bool(paused)
+        if self.global_paused:
+            thread_ids = set(self._pending_batches.keys()) | set(self._timers.keys())
+            for tid in thread_ids:
+                self._generations[tid] = self._generations.get(tid, 0) + 1
+                timer = self._timers.pop(tid, None)
+                if timer is not None:
+                    timer.cancel()
+                self._pending_batches.pop(tid, None)
+            self.db.set_bot_state(_GLOBAL_PAUSED_STATE_KEY, "1", self._now_ms())
+        else:
+            self.db.delete_bot_state(_GLOBAL_PAUSED_STATE_KEY)
+        return self.global_paused
+
+    def set_global_paused(self, paused: bool) -> bool:
+        """Persist and apply global pause state safely."""
+        with self._batch_lock:
+            return self._set_global_paused_locked(paused)
+
     def resume_all_now(self) -> int:
         """Immediately lift global pause, manual /ai off, and all active handover timers."""
-        self.global_paused = False
+        self.set_global_paused(False)
         cleared_handover = self.db.delete_bot_state_prefix("ai_handover_until:")
         cleared_manual = self.db.delete_bot_state_prefix("ai_paused:")
         return cleared_handover + cleared_manual
@@ -267,29 +302,92 @@ class DmReplyEngine:
     def toggle_global_pause(self) -> bool:
         """Toggle global pause on/off. Returns True if AI is now paused globally."""
         with self._batch_lock:
-            self.global_paused = not self.global_paused
-            if self.global_paused:
-                thread_ids = set(self._pending_batches.keys()) | set(self._timers.keys())
-                for tid in thread_ids:
-                    self._generations[tid] = self._generations.get(tid, 0) + 1
-                    timer = self._timers.pop(tid, None)
-                    if timer is not None:
-                        timer.cancel()
-                    self._pending_batches.pop(tid, None)
-            return self.global_paused
+            return self._set_global_paused_locked(not self.global_paused)
 
     def get_status_summary(self) -> str:
-        """Return a concise Vietnamese status summary for terminal hotkey [S]."""
+        """Return a concise Vietnamese status summary for terminal hotkey [S] and /bot status."""
         now_ms = self._now_ms()
         handovers = self.db.list_bot_state_prefix("ai_handover_until:")
         active_handovers = sum(1 for _k, v in handovers if v.isdigit() and int(v) > now_ms)
         manual_paused = len(self.db.list_bot_state_prefix("ai_paused:"))
         replied_today = self.db.count_ai_replies_since(_start_of_local_day_ms(now_ms))
         state = "TẠM DỪNG TOÀN CỤC" if self.global_paused else "ĐANG BẬT"
+        sticker_suffix = (
+            f" | sticker={len(self.sticker_store.list_entries())}"
+            if self.sticker_store is not None
+            else ""
+        )
         return (
             f"AI={state} | handover đang chờ={active_handovers} | "
             f"tắt thủ công (/ai off)={manual_paused} | đã trả lời hôm nay={replied_today}"
+            f"{sticker_suffix}"
         )
+
+    def _handle_cloud_command(
+        self,
+        *,
+        mid: str,
+        text: str,
+        thread_id: str,
+        ts_ms: int,
+        now_ms: int,
+    ) -> None:
+        reply_thread = self.cloud_thread_id or thread_id
+        if self._is_bot_echo(reply_thread, mid, text) or (
+            thread_id != reply_thread and self._is_bot_echo(thread_id, mid, text)
+        ):
+            return
+        if ts_ms < self.started_at_ms - _STALE_WINDOW_MS:
+            return
+
+        cmd = " ".join(text.lower().split())
+        if cmd in _CLOUD_OFF_COMMANDS:
+            self.set_global_paused(True)
+            logger.info("[cloud] Đã TẮT bot toàn cục qua My Documents (%r).", text)
+            reply_text = (
+                "⏸️ Đã TẮT bot tự động trả lời toàn cục.\n"
+                "Gõ /bot on để bật lại (hoặc /bot status để kiểm tra)."
+            )
+        elif cmd in _CLOUD_ON_COMMANDS:
+            self.set_global_paused(False)
+            handovers = self.db.list_bot_state_prefix("ai_handover_until:")
+            active_handovers = sum(1 for _k, v in handovers if v.isdigit() and int(v) > now_ms)
+            manual_paused = len(self.db.list_bot_state_prefix("ai_paused:"))
+            paused_threads = active_handovers + manual_paused
+            logger.info("[cloud] Đã BẬT bot toàn cục qua My Documents (%r).", text)
+            reply_text = "✅ Đã BẬT bot tự động trả lời DM."
+            if paused_threads > 0:
+                reply_text += (
+                    f"\n(Đang có {paused_threads} đoạn chat tạm nghỉ handover/tắt riêng — "
+                    "gõ /bot resume để bật ngay cho tất cả.)"
+                )
+        elif cmd in _CLOUD_RESUME_COMMANDS:
+            cleared = self.resume_all_now()
+            logger.info("[cloud] Đã kích hoạt lại AI NGAY qua My Documents (gỡ %d trạng thái).", cleared)
+            reply_text = f"⚡ Đã kích hoạt lại AI NGAY (đã gỡ {cleared} trạng thái tạm dừng/handover)."
+        elif cmd in _CLOUD_STATUS_COMMANDS:
+            reply_text = f"🤖 Trạng thái bot:\n{self.get_status_summary()}"
+        elif cmd in _CLOUD_HELP_COMMANDS:
+            reply_text = _CLOUD_HELP_TEXT
+        else:
+            return
+
+        if mid and self._remember_seen(f"cloud:{thread_id}:{mid}"):
+            return
+
+        if self.config.ai.dry_run:
+            logger.info("[cloud][dry-run] cmd=%r -> %s", cmd, reply_text)
+            return
+
+        try:
+            self._send_with_echo_guard(
+                text=reply_text,
+                reply_msg=None,
+                thread_id=reply_thread,
+                quote=False,
+            )
+        except Exception as exc:
+            logger.warning("[cloud] Không gửi được phản hồi lệnh %r vào My Documents: %s", cmd, exc)
 
     def _cancel_pending(self, thread_id: str) -> None:
         # Invalidate work already handed to the AI as well as the debounce queue.
@@ -374,12 +472,13 @@ class DmReplyEngine:
             return
 
         # Layer 1-3 anti-loop: self-to-self and "Cloud của tôi" (send2me_id / My Documents).
-        # Also auto-capture any favorite sticker dropped into Cloud của tôi!
+        # Also auto-capture favorite stickers and handle remote /bot commands in My Documents!
         is_cloud_thread = (
             (bool(self.own_uid) and thread_id_str == self.own_uid)
             or (bool(self.cloud_thread_id) and thread_id_str == self.cloud_thread_id)
         )
         if is_cloud_thread:
+            sticker = None
             if self.sticker_store is not None:
                 sticker = extract_sticker_from_message(message, message_object)
                 if sticker is not None:
@@ -403,6 +502,18 @@ class DmReplyEngine:
                             entry.cate_id,
                             entry.sticker_type,
                         )
+            if sticker is None and isinstance(message, str):
+                text = message.strip()
+                if text:
+                    now_ms = self._now_ms()
+                    ts_ms = normalize_ts_ms(getattr(message_object, "ts", None), now_ms)
+                    self._handle_cloud_command(
+                        mid=mid_str,
+                        text=text,
+                        thread_id=thread_id_str,
+                        ts_ms=ts_ms,
+                        now_ms=now_ms,
+                    )
             return
 
         now_ms = self._now_ms()
@@ -456,7 +567,7 @@ class DmReplyEngine:
         if pause_reason:
             if pause_reason == "global_paused":
                 logger.info(
-                    "[skip] thread=%s: AI đang tạm dừng toàn cục (bấm [R] hoặc [P] trong terminal để bật lại).",
+                    "[skip] thread=%s: AI đang tạm dừng toàn cục (gõ /bot on trong My Documents hoặc bấm [R]/[P] trong terminal để bật lại).",
                     thread_id_str,
                 )
             elif pause_reason == "human_handover":
