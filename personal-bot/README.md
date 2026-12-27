@@ -26,6 +26,10 @@ trên **tài khoản Zalo cá nhân** bằng chuỗi **API AI miễn phí có t�
   - Bạn (chủ tài khoản) gõ `/ai off` trong đoạn chat → tắt AI vĩnh viễn cho người đó.
   - Bạn gõ `/ai on` → bật lại AI cho người đó.
   - Người nhắn gõ `/reset` hoặc `/clear` → làm mới ngữ cảnh trò chuyện (nếu `AI_ALLOW_USER_RESET=1`).
+- **Phím tắt ngay trong terminal Windows đang chạy bot**:
+  - **`R`**: kích hoạt lại AI **ngay lập tức** (xóa mọi thời gian chờ handover / tắt thủ công).
+  - **`P`**: tạm dừng / bật lại AI toàn cục.
+  - **`S`**: xem nhanh trạng thái (handover đang chờ, tắt thủ công, số lượt đã trả lời hôm nay).
 - **Trải nghiệm tự nhiên**: gom tin liên tiếp (`AI_DEBOUNCE_MS`), đánh dấu đã xem (`markAsRead`),
   gửi trạng thái đang soạn (`setTyping`), delay tự nhiên + jitter, reply kèm quote tin gốc (tự fallback gửi thường).
 - **An toàn PM2**: khi `AI_REPLY_ENABLED=0` hoặc chưa điền cookies/IMEI, tiến trình đứng chờ sạch sẽ

@@ -344,6 +344,41 @@ class TestDmGuards(unittest.TestCase):
             engine.flush_thread("111")
         self.assertTrue(any("boom inside batch" in line for line in cm.output))
 
+    def test_resume_all_now_clears_handover_and_manual_pause(self) -> None:
+        engine = self._make_engine()
+        # Trigger handover on 111 and manual /ai off on 222
+        self._deliver(engine, "owner-1", "Anh đang nhắn tay", owner=True)
+        self.clock_ms += 10
+        engine.on_incoming_message(
+            mid="off-2", author_id="999", message="/ai off",
+            message_object=_msg_obj(uid_from="0", ts_ms=self.clock_ms),
+            thread_id="222", thread_type=SimpleNamespace(name="USER"),
+        )
+        # Blocked before resume
+        self._deliver(engine, "u-blocked", "Có đó không?")
+        self.assertEqual(self.transport.sent, [])
+
+        cleared = engine.resume_all_now()
+        self.assertEqual(cleared, 2)
+
+        # Immediately allowed after resume_all_now()
+        self._deliver(engine, "u-ok", "Giờ rep được chưa?")
+        self.assertEqual(len(self.transport.sent), 1)
+
+    def test_toggle_global_pause_and_status_summary(self) -> None:
+        engine = self._make_engine()
+        self.assertTrue(engine.toggle_global_pause())
+        self._deliver(engine, "p1", "Alo")
+        self.assertEqual(self.transport.sent, [])
+        self.assertIn("TẠM DỪNG TOÀN CỤC", engine.get_status_summary())
+
+        self.assertFalse(engine.toggle_global_pause())
+        self._deliver(engine, "p2", "Alo lại")
+        self.assertEqual(len(self.transport.sent), 1)
+        summary = engine.get_status_summary()
+        self.assertIn("ĐANG BẬT", summary)
+        self.assertIn("đã trả lời hôm nay=1", summary)
+
 
 if __name__ == "__main__":
     unittest.main()

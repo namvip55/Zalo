@@ -143,6 +143,7 @@ class DmReplyEngine:
         self._pending_batches: dict[str, list[_PendingMessage]] = {}
         self._timers: dict[str, threading.Timer] = {}
         self._thread_locks: dict[str, threading.Lock] = {}
+        self.global_paused: bool = False
 
     def _get_thread_lock(self, thread_id: str) -> threading.Lock:
         with self._state_lock:
@@ -224,6 +225,8 @@ class DmReplyEngine:
         return msg_id
 
     def _is_paused_or_handover(self, thread_id: str, now_ms: int) -> str | None:
+        if self.global_paused:
+            return "global_paused"
         manual = self.db.get_bot_state(f"ai_paused:{thread_id}")
         if manual == "manual":
             return "manual_paused"
@@ -235,6 +238,40 @@ class DmReplyEngine:
             except ValueError:
                 pass
         return None
+
+    def resume_all_now(self) -> int:
+        """Immediately lift global pause, manual /ai off, and all active handover timers."""
+        self.global_paused = False
+        cleared_handover = self.db.delete_bot_state_prefix("ai_handover_until:")
+        cleared_manual = self.db.delete_bot_state_prefix("ai_paused:")
+        return cleared_handover + cleared_manual
+
+    def toggle_global_pause(self) -> bool:
+        """Toggle global pause on/off. Returns True if AI is now paused globally."""
+        with self._batch_lock:
+            self.global_paused = not self.global_paused
+            if self.global_paused:
+                thread_ids = set(self._pending_batches.keys()) | set(self._timers.keys())
+                for tid in thread_ids:
+                    self._generations[tid] = self._generations.get(tid, 0) + 1
+                    timer = self._timers.pop(tid, None)
+                    if timer is not None:
+                        timer.cancel()
+                    self._pending_batches.pop(tid, None)
+            return self.global_paused
+
+    def get_status_summary(self) -> str:
+        """Return a concise Vietnamese status summary for terminal hotkey [S]."""
+        now_ms = self._now_ms()
+        handovers = self.db.list_bot_state_prefix("ai_handover_until:")
+        active_handovers = sum(1 for _k, v in handovers if v.isdigit() and int(v) > now_ms)
+        manual_paused = len(self.db.list_bot_state_prefix("ai_paused:"))
+        replied_today = self.db.count_ai_replies_since(_start_of_local_day_ms(now_ms))
+        state = "TẠM DỪNG TOÀN CỤC" if self.global_paused else "ĐANG BẬT"
+        return (
+            f"AI={state} | handover đang chờ={active_handovers} | "
+            f"tắt thủ công (/ai off)={manual_paused} | đã trả lời hôm nay={replied_today}"
+        )
 
     def _cancel_pending(self, thread_id: str) -> None:
         # Invalidate work already handed to the AI as well as the debounce queue.
@@ -371,18 +408,26 @@ class DmReplyEngine:
             generation = self._generations.get(thread_id_str, 0)
         pause_reason = self._is_paused_or_handover(thread_id_str, now_ms)
         if pause_reason:
-            if pause_reason == "human_handover":
+            if pause_reason == "global_paused":
+                logger.info(
+                    "[skip] thread=%s: AI đang tạm dừng toàn cục (bấm [R] hoặc [P] trong terminal để bật lại).",
+                    thread_id_str,
+                )
+            elif pause_reason == "human_handover":
                 raw_until = self.db.get_bot_state(f"ai_handover_until:{thread_id_str}")
                 remain_min = 0
                 if raw_until and raw_until.isdigit():
                     remain_min = max(1, math.ceil((int(raw_until) - now_ms) / 60_000))
                 logger.info(
-                    "[skip] thread=%s: đang tạm dừng AI (handover còn ~%d phút — gõ /ai on để bật lại ngay).",
+                    "[skip] thread=%s: đang tạm dừng AI (handover còn ~%d phút — bấm [R] trong terminal hoặc gõ /ai on để bật lại ngay).",
                     thread_id_str,
                     remain_min,
                 )
             else:
-                logger.info("[skip] thread=%s: AI đang tắt thủ công (gõ /ai on để bật lại).", thread_id_str)
+                logger.info(
+                    "[skip] thread=%s: AI đang tắt thủ công (bấm [R] trong terminal hoặc gõ /ai on để bật lại).",
+                    thread_id_str,
+                )
             return
 
         if self.config.ai.allow_user_reset and text.lower() in _RESET_COMMANDS:

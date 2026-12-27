@@ -292,6 +292,54 @@ def _cmd_check_session() -> int:
     return 0
 
 
+def _start_terminal_hotkeys(bot, stop_event: threading.Event, on_interrupt) -> None:
+    """Start single-key terminal hotkey listener on interactive Windows consoles."""
+    logger = logging.getLogger("personal-bot")
+    if sys.stdin is None or not sys.stdin.isatty():
+        return
+    try:
+        import msvcrt
+    except ImportError:
+        return
+
+    def _loop() -> None:
+        while not stop_event.is_set():
+            try:
+                if not msvcrt.kbhit():
+                    stop_event.wait(0.15)
+                    continue
+                ch = msvcrt.getwch()
+                if ch in ("\x00", "\xe0"):
+                    # Consume extended key scan code so arrow/function keys never trigger actions.
+                    if msvcrt.kbhit():
+                        msvcrt.getwch()
+                    continue
+                if ch == "\x03":
+                    on_interrupt()
+                    return
+                key = ch.lower()
+                if key == "r":
+                    cleared = bot.engine.resume_all_now()
+                    logger.info(
+                        "[hotkey] Đã kích hoạt lại AI NGAY (xóa %d trạng thái tạm dừng/handover).",
+                        cleared,
+                    )
+                elif key == "p":
+                    paused = bot.engine.toggle_global_pause()
+                    if paused:
+                        logger.info("[hotkey] AI toàn cục: TẠM DỪNG (bấm [P] hoặc [R] để bật lại).")
+                    else:
+                        logger.info("[hotkey] AI toàn cục: ĐANG BẬT.")
+                elif key == "s":
+                    logger.info("[status] %s", bot.engine.get_status_summary())
+            except Exception as exc:
+                logger.debug("Hotkey listener lỗi nhẹ: %s", exc)
+                stop_event.wait(0.5)
+
+    logger.info("Phím tắt terminal: [R] Bật AI ngay (bỏ chờ handover) | [P] Tạm dừng/bật AI | [S] Trạng thái | [Ctrl+C] Thoát")
+    threading.Thread(target=_loop, name="terminal-hotkeys", daemon=True).start()
+
+
 def _cmd_start() -> int:
     logger = logging.getLogger("personal-bot")
     config = load_config()
@@ -323,14 +371,21 @@ def _cmd_start() -> int:
 
     db = BotDatabase(config.db_path)
     bot = create_zalo_bot(config=config, creds=creds, db=db, ai_router=router)
+    stop_event = threading.Event()
 
-    def _shutdown(_signum, _frame):
+    def _stop_runtime() -> None:
+        if stop_event.is_set():
+            return
+        stop_event.set()
         logger.info("Đang dừng personal-bot...")
         bot.engine.shutdown()
         try:
             bot.stopListening()
         except Exception:
             pass
+
+    def _shutdown(_signum, _frame):
+        _stop_runtime()
         db.close()
         raise SystemExit(0)
 
@@ -339,6 +394,7 @@ def _cmd_start() -> int:
         signal.signal(signal.SIGTERM, _shutdown)
 
     logger.info("Đã đăng nhập tài khoản cá nhân UID=%s. Đang lắng nghe DM 1-1...", bot.uid)
+    _start_terminal_hotkeys(bot, stop_event, _stop_runtime)
     try:
         bot.listen(
             thread=True,
@@ -347,6 +403,7 @@ def _cmd_start() -> int:
             reconnect=config.zalo.reconnect_delay_sec,
         )
     finally:
+        stop_event.set()
         bot.engine.shutdown()
         db.close()
     return 0

@@ -231,3 +231,17 @@ class BotDatabase:
         with self._lock:
             self._conn.execute("DELETE FROM bot_state WHERE key = ?", (key,))
             self._conn.commit()
+
+    def delete_bot_state_prefix(self, prefix: str) -> int:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM bot_state WHERE key LIKE ?", (f"{prefix}%",))
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
+    def list_bot_state_prefix(self, prefix: str) -> list[tuple[str, str]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key, value FROM bot_state WHERE key LIKE ? ORDER BY key ASC",
+                (f"{prefix}%",),
+            ).fetchall()
+        return [(str(row["key"]), str(row["value"])) for row in rows]
