@@ -88,6 +88,9 @@ class AiConfig:
     active_hours: str = ""
     allow_user_ids: frozenset[str] = frozenset()
     block_user_ids: frozenset[str] = frozenset()
+    stickers_enabled: bool = True
+    stickers_path: str = ""
+    sticker_chance: float = 0.5
     provider_settings: ProviderSettings = ProviderSettings()
 
 
@@ -264,6 +267,13 @@ def load_config(env_path: str | Path | None = None, base_dir: str | Path | None 
         custom_model=merged.get("CUSTOM_AI_MODEL", "").strip(),
     )
 
+    raw_stickers_path = merged.get("AI_STICKERS_PATH", "").strip()
+    if raw_stickers_path:
+        s_candidate = Path(raw_stickers_path)
+        stickers_path = str(s_candidate if s_candidate.is_absolute() else (personal_dir / s_candidate).resolve())
+    else:
+        stickers_path = str((personal_dir / "stickers.json").resolve())
+
     ai_config = AiConfig(
         enabled=_parse_bool(merged.get("AI_REPLY_ENABLED"), False),
         dry_run=_parse_bool(merged.get("AI_REPLY_DRY_RUN"), False),
@@ -289,6 +299,9 @@ def load_config(env_path: str | Path | None = None, base_dir: str | Path | None 
         active_hours=merged.get("AI_ACTIVE_HOURS", "").strip(),
         allow_user_ids=_parse_csv_set(merged.get("AI_ALLOW_USER_IDS")),
         block_user_ids=_parse_csv_set(merged.get("AI_BLOCK_USER_IDS")),
+        stickers_enabled=_parse_bool(merged.get("AI_STICKERS_ENABLED"), True),
+        stickers_path=stickers_path,
+        sticker_chance=_parse_float(merged.get("AI_STICKER_CHANCE"), 0.5, minimum=0.0, maximum=1.0),
         provider_settings=provider_settings,
     )
 

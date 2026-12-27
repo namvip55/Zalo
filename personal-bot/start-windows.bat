@@ -28,6 +28,8 @@ if /I "%CMD%"=="start" goto cmd_start
 if /I "%CMD%"=="menu" goto menu
 if /I "%CMD%"=="groq" goto cmd_groq
 if /I "%CMD%"=="groq-keys" goto cmd_groq
+if /I "%CMD%"=="stickers" goto cmd_stickers
+if /I "%CMD%"=="sticker" goto cmd_stickers
 if /I "%CMD%"=="ai-test" goto cmd_ai_test
 if /I "%CMD%"=="import-nvault" goto cmd_import_nvault
 
@@ -51,7 +53,7 @@ if /I "%CMD%"=="test" (
 )
 
 echo Lenh khong hop le: %CMD%
-echo Dung: start-windows.bat [start ^| menu ^| groq [list^|add^|remove^|test] ^| ai-test [prompt] ^| check-session ^| import-nvault [file] ^| test ^| setup]
+echo Dung: start-windows.bat [start ^| menu ^| groq [list^|add^|remove^|test] ^| stickers [list^|rename^|remove] ^| ai-test [prompt] ^| check-session ^| import-nvault [file] ^| test ^| setup]
 exit /b 1
 
 :cmd_start
@@ -69,6 +71,17 @@ set "EXTRA_ARGS=%EXTRA_ARGS% "%~1""
 goto collect_groq_args
 :run_groq
 "%VENV_PY%" run.py groq-keys%EXTRA_ARGS%
+exit /b %ERRORLEVEL%
+
+:cmd_stickers
+set "EXTRA_ARGS="
+:collect_sticker_args
+shift
+if "%~1"=="" goto run_stickers
+set "EXTRA_ARGS=%EXTRA_ARGS% "%~1""
+goto collect_sticker_args
+:run_stickers
+"%VENV_PY%" run.py stickers%EXTRA_ARGS%
 exit /b %ERRORLEVEL%
 
 :cmd_ai_test
@@ -105,10 +118,11 @@ echo   4. Kiem tra phien Zalo ca nhan (check-session)
 echo   5. Nhap cookie tu Multi-Account Vault (.nvault)
 echo   6. Mo file cau hinh .env (Notepad)
 echo   7. Chay unit tests (test)
+echo   8. Xem danh sach sticker yeu thich (stickers)
 echo   0. Thoat
 echo =================================================
 set "CHOICE="
-set /p "CHOICE=Chon muc (0-7): "
+set /p "CHOICE=Chon muc (0-8): "
 
 if "%CHOICE%"=="1" (
   "%VENV_PY%" run.py start
@@ -137,6 +151,11 @@ if "%CHOICE%"=="6" (
 )
 if "%CHOICE%"=="7" (
   "%VENV_PY%" -m unittest discover -s tests -t . -v
+  pause
+  goto menu
+)
+if "%CHOICE%"=="8" (
+  "%VENV_PY%" run.py stickers list
   pause
   goto menu
 )

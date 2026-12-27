@@ -30,6 +30,13 @@ trên **tài khoản Zalo cá nhân** bằng chuỗi **API AI miễn phí có t�
   - **`R`**: kích hoạt lại AI **ngay lập tức** (xóa mọi thời gian chờ handover / tắt thủ công).
   - **`P`**: tạm dừng / bật lại AI toàn cục.
   - **`S`**: xem nhanh trạng thái (handover đang chờ, tắt thủ công, số lượt đã trả lời hôm nay).
+- **Gửi kèm sticker Zalo yêu thích**:
+  - Khi bot đang chạy, bạn thả các sticker hay dùng vào **Cloud của tôi (`My Documents`)** trên Zalo → bot tự bắt `(id, catId, type)` lưu vào `personal-bot/stickers.json`.
+  - Xem / đặt tên gợi nhớ (không cần restart bot):
+    - `start-windows.bat stickers list`
+    - `start-windows.bat stickers rename 1 cuoi "cười vui, trêu nhẹ"`
+    - `start-windows.bat stickers remove 1`
+  - Chỉnh tỷ lệ gửi kèm qua `AI_STICKER_CHANCE` (mặc định `0.5`) hoặc tắt bằng `AI_STICKERS_ENABLED=0`.
 - **Trải nghiệm tự nhiên**: gom tin liên tiếp (`AI_DEBOUNCE_MS`), đánh dấu đã xem (`markAsRead`),
   gửi trạng thái đang soạn (`setTyping`), delay tự nhiên + jitter, reply kèm quote tin gốc (tự fallback gửi thường).
 - **An toàn PM2**: khi `AI_REPLY_ENABLED=0` hoặc chưa điền cookies/IMEI, tiến trình đứng chờ sạch sẽ

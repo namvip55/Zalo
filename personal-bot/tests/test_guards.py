@@ -47,6 +47,10 @@ class _FakeTransport:
         self.sent.append({"msg_id": msg_id, "text": text, "thread_id": thread_id, "quote": quote})
         return msg_id
 
+    def send_sticker(self, *, sticker_type, sticker_id, cate_id, thread_id):
+        self._counter += 1
+        return f"stk-{self._counter}"
+
     def set_typing(self, thread_id: str) -> None:
         self.typing_threads.append(thread_id)
 

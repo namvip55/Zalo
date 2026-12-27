@@ -11,12 +11,14 @@ import urllib.parse
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Protocol
 
 from .ai_router import AiExhaustedError, AiRouter
 from .config import AppConfig, is_within_active_hours
 from .cookies import ZaloCredentials
 from .db import BotDatabase
+from .stickers import StickerStore, extract_sticker_from_message, parse_sticker_tag
 
 logger = logging.getLogger("personal-bot")
 
@@ -83,6 +85,15 @@ class ZaloTransport(Protocol):
         quote: bool,
     ) -> str | None: ...
 
+    def send_sticker(
+        self,
+        *,
+        sticker_type: int,
+        sticker_id: int,
+        cate_id: int,
+        thread_id: str,
+    ) -> str | None: ...
+
     def set_typing(self, thread_id: str) -> None: ...
 
     def mark_as_read(self, *, msg_id: str, cli_msg_id: str, sender_id: str, thread_id: str) -> None: ...
@@ -121,6 +132,7 @@ class DmReplyEngine:
         sleep_fn=time.sleep,
         now_ms_fn=None,
         jitter_fn=None,
+        random_fn=None,
     ) -> None:
         self.config = config
         self.db = db
@@ -131,6 +143,10 @@ class DmReplyEngine:
         self._sleep = sleep_fn
         self._now_ms = now_ms_fn or (lambda: int(time.time() * 1000))
         self._jitter_ms = jitter_fn or (lambda: random.randint(0, 800))
+        self._random = random_fn or random.random
+        self.sticker_store = (
+            StickerStore(Path(config.ai.stickers_path)) if config.ai.stickers_path else None
+        )
 
         self._state_lock = threading.Lock()
         self._seen_msg_ids: OrderedDict[str, None] = OrderedDict()
@@ -355,8 +371,32 @@ class DmReplyEngine:
         if not thread_id_str:
             return
 
-        # Layer 1-3 anti-loop: self-to-self and self-originated detection
+        # Layer 1-3 anti-loop: self-to-self ("Cloud của tôi" / My Documents).
+        # Also auto-capture any favorite sticker dropped into Cloud của tôi!
         if self.own_uid and thread_id_str == self.own_uid:
+            if self.sticker_store is not None:
+                sticker = extract_sticker_from_message(message, message_object)
+                if sticker is not None:
+                    sid, cid, stype = sticker
+                    entry, added = self.sticker_store.add(sid, cid, stype)
+                    if added:
+                        total = len(self.sticker_store.list_entries())
+                        logger.info(
+                            "[sticker] Đã lưu sticker '%s' (id=%d, catId=%d, type=%d) vào stickers.json (tổng %d)!",
+                            entry.name,
+                            entry.sticker_id,
+                            entry.cate_id,
+                            entry.sticker_type,
+                            total,
+                        )
+                    else:
+                        logger.info(
+                            "[sticker] Sticker '%s' (id=%d, catId=%d, type=%d) đã có sẵn trong stickers.json.",
+                            entry.name,
+                            entry.sticker_id,
+                            entry.cate_id,
+                            entry.sticker_type,
+                        )
             return
 
         now_ms = self._now_ms()
@@ -570,12 +610,24 @@ class DmReplyEngine:
 
         if not self._can_reply(thread_id, latest.generation):
             return
+        sticker_hint = ""
+        if self.config.ai.stickers_enabled and self.sticker_store is not None:
+            sticker_hint = self.sticker_store.format_prompt_hint()
+
         try:
-            result = self.ai_router.generate_reply(
-                history=history,
-                user_message=combined_text,
-                sender_name=display_name,
-            )
+            if sticker_hint:
+                result = self.ai_router.generate_reply(
+                    history=history,
+                    user_message=combined_text,
+                    sender_name=display_name,
+                    extra_system_note=sticker_hint,
+                )
+            else:
+                result = self.ai_router.generate_reply(
+                    history=history,
+                    user_message=combined_text,
+                    sender_name=display_name,
+                )
         except AiExhaustedError as exc:
             logger.warning("[ai] Không tạo được câu trả lời cho thread=%s: %s", thread_id, exc)
             self.db.log_ai_reply(
@@ -601,21 +653,33 @@ class DmReplyEngine:
                     logger.warning("Không gửi được AI_FALLBACK_MESSAGE tới %s: %s", thread_id, send_exc)
             return
 
+        clean_text, sticker_tag = parse_sticker_tag(result.text)
+        matched_sticker = (
+            self.sticker_store.find_by_name(sticker_tag)
+            if (sticker_tag and self.config.ai.stickers_enabled and self.sticker_store is not None)
+            else None
+        )
+        if not clean_text and matched_sticker is None:
+            logger.warning("[ai] Phản hồi rỗng sau khi lọc thẻ sticker (tag=%r), bỏ qua gửi.", sticker_tag)
+            return
+
         # Re-check pause/handover in case owner jumped in while AI was generating
         if not self._can_reply(thread_id, latest.generation):
             logger.info("[handover] Bỏ qua gửi AI vì chủ tài khoản vừa can thiệp thread=%s", thread_id)
             return
 
         if self.config.ai.dry_run:
+            sticker_info = f" [sticker:{matched_sticker.name}]" if matched_sticker else ""
             logger.info(
-                "[dry-run] thread=%s (%s) provider=%s/%s latency=%dms\n  IN : %s\n  OUT: %s",
+                "[dry-run] thread=%s (%s) provider=%s/%s latency=%dms\n  IN : %s\n  OUT: %s%s",
                 thread_id,
                 display_name or latest.author_id,
                 result.provider,
                 result.model,
                 result.latency_ms,
                 combined_text,
-                result.text,
+                clean_text,
+                sticker_info,
             )
             self.db.log_ai_reply(
                 thread_id=thread_id,
@@ -623,7 +687,7 @@ class DmReplyEngine:
                 display_name=display_name,
                 input_msg_id=latest.mid,
                 input_text=combined_text,
-                reply_text=result.text,
+                reply_text=clean_text + sticker_info,
                 provider=result.provider,
                 model=result.model,
                 status="dry_run",
@@ -638,29 +702,54 @@ class DmReplyEngine:
 
         if not self._can_reply(thread_id, latest.generation):
             return
-        try:
-            sent_msg_id = self._send_with_echo_guard(
-                text=result.text,
-                reply_msg=latest.message_object,
-                thread_id=thread_id,
-                quote=self.config.ai.quote_message,
-            )
-        except Exception as exc:
-            logger.warning("[zalo] Gửi trả lời lỗi thread=%s: %s", thread_id, exc)
-            self.db.log_ai_reply(
-                thread_id=thread_id,
-                zalo_user_id=latest.author_id,
-                display_name=display_name,
-                input_msg_id=latest.mid,
-                input_text=combined_text,
-                reply_text=result.text,
-                provider=result.provider,
-                model=result.model,
-                status="failed",
-                error=f"send_error: {type(exc).__name__}: {exc}",
-                latency_ms=result.latency_ms,
-                created_at=self._now_ms(),
-            )
+        sent_msg_id: str | None = None
+        if clean_text:
+            try:
+                sent_msg_id = self._send_with_echo_guard(
+                    text=clean_text,
+                    reply_msg=latest.message_object,
+                    thread_id=thread_id,
+                    quote=self.config.ai.quote_message,
+                )
+            except Exception as exc:
+                logger.warning("[zalo] Gửi trả lời lỗi thread=%s: %s", thread_id, exc)
+                self.db.log_ai_reply(
+                    thread_id=thread_id,
+                    zalo_user_id=latest.author_id,
+                    display_name=display_name,
+                    input_msg_id=latest.mid,
+                    input_text=combined_text,
+                    reply_text=clean_text,
+                    provider=result.provider,
+                    model=result.model,
+                    status="failed",
+                    error=f"send_error: {type(exc).__name__}: {exc}",
+                    latency_ms=result.latency_ms,
+                    created_at=self._now_ms(),
+                )
+                return
+
+        sent_sticker_name = ""
+        if matched_sticker is not None and (not clean_text or self._random() <= self.config.ai.sticker_chance):
+            if clean_text and self.config.ai.reply_delay_ms > 0:
+                self._sleep(0.5)
+            if self._can_reply(thread_id, latest.generation):
+                try:
+                    sticker_mid = self.transport.send_sticker(
+                        sticker_type=matched_sticker.sticker_type,
+                        sticker_id=matched_sticker.sticker_id,
+                        cate_id=matched_sticker.cate_id,
+                        thread_id=thread_id,
+                    )
+                    self._remember_bot_sent_id(sticker_mid)
+                    sent_sticker_name = matched_sticker.name
+                    if not sent_msg_id:
+                        sent_msg_id = sticker_mid
+                    logger.info("[sticker] Đã gửi kèm sticker '%s' tới thread=%s", matched_sticker.name, thread_id)
+                except Exception as exc:
+                    logger.warning("[sticker] Gửi sticker '%s' lỗi thread=%s: %s", matched_sticker.name, thread_id, exc)
+
+        if not clean_text and not sent_sticker_name:
             return
 
         sent_at_ms = self._now_ms()
@@ -678,13 +767,14 @@ class DmReplyEngine:
                 created_at=sent_at_ms,
             )
 
+        saved_reply_text = clean_text or f"[gửi sticker {sent_sticker_name}]"
         self.db.save_dm_message(
             thread_id=thread_id,
             message_id=sent_msg_id or f"ai:{latest.mid}:{sent_at_ms}",
             role="assistant",
             zalo_user_id=self.own_uid or "assistant",
             display_name="AI",
-            text=result.text,
+            text=saved_reply_text,
             provider=result.provider,
             model=result.model,
             ts=sent_at_ms,
@@ -696,7 +786,7 @@ class DmReplyEngine:
             display_name=display_name,
             input_msg_id=latest.mid,
             input_text=combined_text,
-            reply_text=result.text,
+            reply_text=saved_reply_text,
             provider=result.provider,
             model=result.model,
             status="replied",
@@ -704,13 +794,14 @@ class DmReplyEngine:
             created_at=sent_at_ms,
         )
         logger.info(
-            "[replied] thread=%s (%s) via %s/%s (%dms, batch=%d)",
+            "[replied] thread=%s (%s) via %s/%s (%dms, batch=%d%s)",
             thread_id,
             display_name or latest.author_id,
             result.provider,
             result.model,
             result.latency_ms,
             len(batch),
+            f", sticker={sent_sticker_name}" if sent_sticker_name else "",
         )
 
     def shutdown(self) -> None:
@@ -775,6 +866,17 @@ def create_zalo_bot(
                 except Exception as exc:
                     logger.warning("replyMessage quote lỗi, fallback sendMessage thường: %s", exc)
             resp = self.sendMessage(msg, thread_id, ThreadType.USER)
+            return extract_sent_msg_id(resp)
+
+        def send_sticker(
+            self,
+            *,
+            sticker_type: int,
+            sticker_id: int,
+            cate_id: int,
+            thread_id: str,
+        ) -> str | None:
+            resp = self.sendSticker(sticker_type, sticker_id, cate_id, thread_id, ThreadType.USER)
             return extract_sent_msg_id(resp)
 
         def _listen_ws(self, thread=False, reconnect=5):

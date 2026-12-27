@@ -20,6 +20,7 @@ from .bot import create_zalo_bot
 from .config import _parse_key_list, load_config
 from .cookies import load_zalo_credentials
 from .db import BotDatabase
+from .stickers import StickerStore
 from .nvault import (
     NvaultError,
     extract_zalo_credentials_from_nvault,
@@ -505,16 +506,66 @@ def _cmd_import_nvault(argv: list[str]) -> int:
     return 0
 
 
+def _cmd_stickers(argv: list[str]) -> int:
+    personal_dir = Path(__file__).resolve().parent.parent
+    cfg = load_config(base_dir=personal_dir)
+    store = StickerStore(Path(cfg.ai.stickers_path))
+    sub = argv[0].lower() if argv else "list"
+
+    def _print_list() -> None:
+        entries = store.list_entries()
+        print(f"File: {store.path} | Tổng sticker: {len(entries)}")
+        if not entries:
+            print("  (chưa có sticker nào — khi bot đang chạy, hãy thả sticker yêu thích vào 'Cloud của tôi' trên Zalo!)")
+            return
+        for idx, e in enumerate(entries, start=1):
+            desc = f" — {e.desc}" if e.desc else ""
+            print(f"  #{idx}  {e.name}{desc}  (id={e.sticker_id}, catId={e.cate_id}, type={e.sticker_type})")
+
+    if sub == "list":
+        _print_list()
+        return 0
+    if sub == "rename":
+        if len(argv) < 3 or not argv[1].isdigit():
+            print("Dùng: stickers rename <số_thứ_tự> <tên_ngắn> [mô_tả_cảm_xúc]")
+            return 1
+        idx = int(argv[1])
+        name = argv[2]
+        desc = " ".join(argv[3:]).strip() if len(argv) > 3 else None
+        try:
+            updated = store.rename(idx, name, desc=desc)
+        except (ValueError, IndexError) as exc:
+            print(f"LỖI: {exc}")
+            return 1
+        print(f"Đã đổi tên #{idx} -> '{updated.name}'" + (f" ({updated.desc})" if updated.desc else ""))
+        return 0
+    if sub == "remove":
+        if len(argv) < 2 or not argv[1].isdigit():
+            print("Dùng: stickers remove <số_thứ_tự>")
+            return 1
+        try:
+            removed = store.remove(int(argv[1]))
+        except IndexError as exc:
+            print(f"LỖI: {exc}")
+            return 1
+        print(f"Đã xóa sticker '{removed.name}' (id={removed.sticker_id}).")
+        return 0
+
+    print("Dùng: stickers [list | rename <số> <tên> [mô_tả] | remove <số>]")
+    return 1
+
+
 def _print_usage() -> None:
     print(
         """Personal Zalo AI Auto-Reply (Its-VrxxDev/zlapi)
 
 Cách dùng:
-  python run.py start                        # chạy bot tự động trả lời DM 1-1 (tài khoản cá nhân)
-  python run.py groq [list|add|remove|test]  # quản lý nhiều API key Groq (xoay vòng + fallback)
-  python run.py import-nvault [file.nvault]  # nhập cookies/IMEI từ Multi-Account Vault (.nvault)
-  python run.py ai-test [prompt]             # kiểm tra nhanh các API AI miễn phí + fallback
-  python run.py check-session                # xác thực cookies & IMEI tài khoản Zalo cá nhân
+  python run.py start                             # chạy bot tự động trả lời DM 1-1 (tài khoản cá nhân)
+  python run.py groq [list|add|remove|test]       # quản lý nhiều API key Groq (xoay vòng + fallback)
+  python run.py stickers [list|rename|remove]     # quản lý sticker yêu thích đã bắt từ 'Cloud của tôi'
+  python run.py import-nvault [file.nvault]       # nhập cookies/IMEI từ Multi-Account Vault (.nvault)
+  python run.py ai-test [prompt]                  # kiểm tra nhanh các API AI miễn phí + fallback
+  python run.py check-session                     # xác thực cookies & IMEI tài khoản Zalo cá nhân
 """
     )
 
@@ -529,6 +580,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_start()
     if cmd in ("groq-keys", "groq"):
         return _cmd_groq_keys(args[1:])
+    if cmd in ("stickers", "sticker"):
+        return _cmd_stickers(args[1:])
     if cmd == "import-nvault":
         return _cmd_import_nvault(args[1:])
     if cmd == "ai-test":

@@ -55,6 +55,9 @@ case "$CMD" in
   groq|groq-keys)
     exec "$VENV_PY" "$SCRIPT_DIR/run.py" groq-keys "$@"
     ;;
+  sticker|stickers)
+    exec "$VENV_PY" "$SCRIPT_DIR/run.py" stickers "$@"
+    ;;
   import-nvault)
     exec "$VENV_PY" "$SCRIPT_DIR/run.py" import-nvault "$@"
     ;;
@@ -65,7 +68,7 @@ case "$CMD" in
     exec "$VENV_PY" -m unittest discover -s "$SCRIPT_DIR/tests" -t "$SCRIPT_DIR" -v
     ;;
   *)
-    echo "Cách dùng: ./start-local.sh [start | groq [list|add|remove|test] | import-nvault [file] | ai-test [prompt] | check-session | test | setup]"
+    echo "Cách dùng: ./start-local.sh [start | groq [list|add|remove|test] | stickers [list|rename|remove] | import-nvault [file] | ai-test [prompt] | check-session | test | setup]"
     exit 1
     ;;
 esac
