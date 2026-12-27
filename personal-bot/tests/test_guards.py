@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.ai_router import AiExhaustedError, AiReplyResult, AiRouter
-from app.bot import DmReplyEngine, extract_sent_msg_id
+from app.bot import DmReplyEngine, build_zalo_ws_heartbeat, extract_sent_msg_id
 from app.config import AiConfig, AppConfig, ProviderSettings, ZaloConfig, is_within_active_hours
 from app.db import BotDatabase
 
@@ -322,6 +322,27 @@ class TestDmGuards(unittest.TestCase):
         self.assertTrue(is_within_active_hours("22:00-06:00", datetime(2026, 1, 1, 23, 30)))
         self.assertTrue(is_within_active_hours("22:00-06:00", datetime(2026, 1, 1, 5, 59)))
         self.assertFalse(is_within_active_hours("22:00-06:00", datetime(2026, 1, 1, 12, 0)))
+
+    def test_build_zalo_ws_heartbeat_frame(self) -> None:
+        import json
+
+        frame = build_zalo_ws_heartbeat(1_798_341_963_339, 7)
+        self.assertEqual(frame[:4], b"\x01\x02\x00\x01")
+        payload = json.loads(frame[4:].decode("utf-8"))
+        self.assertEqual(payload, {"eventId": 1_798_341_963_339, "req_id": "req_7"})
+
+    def test_flush_thread_logs_and_swallows_unexpected_error(self) -> None:
+        engine = self._make_engine(debounce_ms=60_000)
+        self.addCleanup(engine.shutdown)
+        self._deliver(engine, "boom", "hello")
+
+        def crash(*_args, **_kwargs):
+            raise RuntimeError("boom inside batch")
+
+        engine._process_batch = crash
+        with self.assertLogs("personal-bot", level="ERROR") as cm:
+            engine.flush_thread("111")
+        self.assertTrue(any("boom inside batch" in line for line in cm.output))
 
 
 if __name__ == "__main__":

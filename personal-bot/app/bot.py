@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
 import logging
+import math
 import random
+import struct
 import threading
 import time
+import urllib.parse
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,6 +27,14 @@ _BOT_ECHO_TTL_SEC = 20.0
 _NAME_CACHE_TTL_SEC = 24 * 3600.0
 _RESET_COMMANDS = frozenset({"/reset", "/clear"})
 _RESET_REPLY_TEXT = "Đã làm mới ngữ cảnh trò chuyện. Bạn cần hỗ trợ gì tiếp ạ?"
+_WS_HEARTBEAT_INTERVAL_SEC = 25.0
+
+
+def build_zalo_ws_heartbeat(now_ms: int, req_seq: int) -> bytes:
+    """Build Zalo WebSocket application heartbeat frame (version=1, cmd=2, subCmd=1)."""
+    header = struct.pack("<BHB", 1, 2, 1)
+    payload = json.dumps({"eventId": int(now_ms), "req_id": f"req_{req_seq}"}).encode("utf-8")
+    return header + payload
 
 
 def normalize_ts_ms(raw: Any, fallback_ms: int) -> int:
@@ -310,17 +322,19 @@ class DmReplyEngine:
         if self.own_uid and thread_id_str == self.own_uid:
             return
 
+        now_ms = self._now_ms()
+        ts_ms = normalize_ts_ms(getattr(message_object, "ts", None), now_ms)
+        raw_uid_from = str(getattr(message_object, "uidFrom", "") or "").strip()
+        is_self = raw_uid_from == "0" or (bool(self.own_uid) and author_str == self.own_uid)
+
         if not isinstance(message, str):
+            if not is_self and self.config.ai.enabled:
+                logger.info("[skip] thread=%s: bỏ qua tin không phải văn bản (%s).", thread_id_str, type(message).__name__)
             return
         text = message.strip()
         if not text:
             return
 
-        now_ms = self._now_ms()
-        ts_ms = normalize_ts_ms(getattr(message_object, "ts", None), now_ms)
-
-        raw_uid_from = str(getattr(message_object, "uidFrom", "") or "").strip()
-        is_self = raw_uid_from == "0" or (bool(self.own_uid) and author_str == self.own_uid)
         if is_self:
             if ts_ms < self.started_at_ms - _STALE_WINDOW_MS:
                 return
@@ -331,31 +345,44 @@ class DmReplyEngine:
             return
 
         if ts_ms < self.started_at_ms - _STALE_WINDOW_MS:
-            logger.debug("Bỏ qua tin cũ thread=%s mid=%s", thread_id_str, mid_str)
+            logger.info("[skip] thread=%s: bỏ qua tin cũ trước lúc bật bot (mid=%s).", thread_id_str, mid_str)
             return
 
         dedupe_key = f"{thread_id_str}:{mid_str}" if mid_str else ""
         if dedupe_key:
             if self._remember_seen(dedupe_key) or self.db.has_processed_dm_message(thread_id_str, mid_str):
-                logger.debug("Bỏ qua tin trùng thread=%s mid=%s", thread_id_str, mid_str)
+                logger.info("[skip] thread=%s: bỏ qua tin trùng (mid=%s).", thread_id_str, mid_str)
                 return
 
         allow_ids = self.config.ai.allow_user_ids
         if allow_ids and author_str not in allow_ids:
+            logger.info("[skip] thread=%s: author=%s không nằm trong AI_ALLOW_USER_IDS.", thread_id_str, author_str)
             return
         if author_str in self.config.ai.block_user_ids:
+            logger.info("[skip] thread=%s: author=%s nằm trong AI_BLOCK_USER_IDS.", thread_id_str, author_str)
             return
 
         local_dt = datetime.fromtimestamp(now_ms / 1000.0)
         if not is_within_active_hours(self.config.ai.active_hours, local_dt):
-            logger.debug("Ngoài khung giờ hoạt động AI_ACTIVE_HOURS=%s", self.config.ai.active_hours)
+            logger.info("[skip] thread=%s: ngoài khung giờ AI_ACTIVE_HOURS=%s.", thread_id_str, self.config.ai.active_hours)
             return
 
         with self._batch_lock:
             generation = self._generations.get(thread_id_str, 0)
         pause_reason = self._is_paused_or_handover(thread_id_str, now_ms)
         if pause_reason:
-            logger.debug("Đang tạm dừng AI cho thread=%s (%s)", thread_id_str, pause_reason)
+            if pause_reason == "human_handover":
+                raw_until = self.db.get_bot_state(f"ai_handover_until:{thread_id_str}")
+                remain_min = 0
+                if raw_until and raw_until.isdigit():
+                    remain_min = max(1, math.ceil((int(raw_until) - now_ms) / 60_000))
+                logger.info(
+                    "[skip] thread=%s: đang tạm dừng AI (handover còn ~%d phút — gõ /ai on để bật lại ngay).",
+                    thread_id_str,
+                    remain_min,
+                )
+            else:
+                logger.info("[skip] thread=%s: AI đang tắt thủ công (gõ /ai on để bật lại).", thread_id_str)
             return
 
         if self.config.ai.allow_user_reset and text.lower() in _RESET_COMMANDS:
@@ -383,6 +410,7 @@ class DmReplyEngine:
             logger.info("[reset] Đã làm mới ngữ cảnh cho thread=%s", thread_id_str)
             return
 
+        logger.info("[dm] Nhận tin từ thread=%s: %r", thread_id_str, text[:80])
         pending = _PendingMessage(
             mid=mid_str or f"user:{ts_ms}:{hash(text)}",
             author_id=author_str,
@@ -421,7 +449,10 @@ class DmReplyEngine:
                 batch = self._pending_batches.pop(thread_id, [])
             if not batch:
                 return
-            self._process_batch(thread_id, batch)
+            try:
+                self._process_batch(thread_id, batch)
+            except Exception:
+                logger.exception("Lỗi xử lý batch DM thread=%s", thread_id)
 
     def _process_batch(self, thread_id: str, batch: list[_PendingMessage]) -> None:
         now_ms = self._now_ms()
@@ -697,9 +728,155 @@ def create_zalo_bot(
                     resp = self.replyMessage(msg, reply_msg, thread_id, ThreadType.USER)
                     return extract_sent_msg_id(resp)
                 except Exception as exc:
-                    logger.debug("replyMessage quote lỗi, fallback sendMessage thường: %s", exc)
+                    logger.warning("replyMessage quote lỗi, fallback sendMessage thường: %s", exc)
             resp = self.sendMessage(msg, thread_id, ThreadType.USER)
             return extract_sent_msg_id(resp)
+
+        def _listen_ws(self, thread=False, reconnect=5):
+            """Override zlapi._listen_ws to add Zalo cmd=2 heartbeat, reliable reconnect, and clear logs."""
+            from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
+            from websockets.sync.client import connect
+            from zlapi import _util
+            from zlapi._exception import ZaloUserError
+            from zlapi._objects import MessageObject
+
+            ws_urls = self._state._config.get("zpw_ws") or []
+            if isinstance(ws_urls, str):
+                ws_urls = [ws_urls]
+            if not ws_urls:
+                raise ZaloUserError("Không tìm thấy địa chỉ WebSocket zpw_ws từ phiên Zalo.")
+
+            def _resolve_id(raw_val: Any, fallback: Any) -> str:
+                text = str(raw_val or "").strip()
+                if text and text != "0":
+                    return text
+                return str(fallback or "")
+
+            def _dispatch(msg_dict: dict[str, Any]) -> None:
+                try:
+                    msg_obj = MessageObject.fromDict(msg_dict, None)
+                    author_id = _resolve_id(getattr(msg_obj, "uidFrom", ""), self.uid)
+                    target_thread = _resolve_id(getattr(msg_obj, "uidFrom", ""), getattr(msg_obj, "idTo", ""))
+                    if thread:
+                        threading.Thread(
+                            target=self.onMessage,
+                            args=(msg_obj.msgId, author_id, msg_obj.content, msg_obj, target_thread, ThreadType.USER),
+                            daemon=True,
+                        ).start()
+                    else:
+                        self.onMessage(msg_obj.msgId, author_id, msg_obj.content, msg_obj, target_thread, ThreadType.USER)
+                except Exception as exc:
+                    logger.warning("[ws] Không parse được tin nhắn DM: %s", exc)
+
+            url_idx = 0
+            req_seq = 0
+            retry_delay = max(1, int(reconnect or 5))
+            self._condition.clear()
+
+            while not self._condition.is_set():
+                ws_url = ws_urls[url_idx % len(ws_urls)]
+                url_idx += 1
+                params = {"zpw_ver": 645, "zpw_type": 30, "t": _util.now()}
+                url = ws_url + "?" + urllib.parse.urlencode(params)
+                user_agent = self._state._headers.get("User-Agent") or _util.HEADERS["User-Agent"]
+                raw_cookies = _util.dict_to_raw_cookies(self._state.get_cookies())
+                if not raw_cookies:
+                    raise ZaloUserError("Không đọc được cookies để mở WebSocket.")
+
+                headers = {
+                    "Accept-Encoding": "gzip, deflate, br, zstd",
+                    "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
+                    "Cache-Control": "no-cache",
+                    "Connection": "Upgrade",
+                    "Host": urllib.parse.urlparse(url).netloc,
+                    "Origin": "https://chat.zalo.me",
+                    "Pragma": "no-cache",
+                    "Sec-Websocket-Extensions": "permessage-deflate; client_max_window_bits",
+                    "Sec-Websocket-Version": "13",
+                    "Upgrade": "websocket",
+                    "User-Agent": user_agent,
+                    "Cookie": raw_cookies,
+                }
+
+                self.ws_key = None
+                wait_after_close = retry_delay
+                try:
+                    with connect(url, additional_headers=headers, open_timeout=15) as ws:
+                        self._listening = True
+                        self.onListening()
+                        last_hb = time.monotonic()
+                        while not self._condition.is_set():
+                            now_mono = time.monotonic()
+                            if self.ws_key and (now_mono - last_hb) >= _WS_HEARTBEAT_INTERVAL_SEC:
+                                req_seq += 1
+                                ws.send(build_zalo_ws_heartbeat(int(time.time() * 1000), req_seq))
+                                last_hb = now_mono
+
+                            try:
+                                data = ws.recv(timeout=5.0)
+                            except TimeoutError:
+                                continue
+
+                            if not isinstance(data, bytes) or len(data) < 4:
+                                continue
+                            n, cmd, s = _util.getHeader(data[:4])
+                            try:
+                                decoded_text = data[4:].decode("utf-8")
+                            except UnicodeDecodeError:
+                                continue
+                            if not decoded_text:
+                                continue
+                            try:
+                                parsed = json.loads(decoded_text)
+                            except json.JSONDecodeError:
+                                continue
+
+                            if n == 1 and cmd == 1 and s == 1 and "key" in parsed:
+                                self.ws_key = parsed["key"]
+                                last_hb = time.monotonic()
+                                logger.info("[ws] Đã kết nối WebSocket Zalo (ready).")
+                                continue
+
+                            if n == 1 and cmd == 2 and s == 1:
+                                continue
+
+                            if n == 1 and cmd == 3000 and s == 0:
+                                wait_after_close = max(retry_delay, 10)
+                                logger.warning(
+                                    "[ws] Có phiên Zalo Web khác (vd: tab chat.zalo.me) vừa mở nên Zalo ngắt kết nối bot! "
+                                    "Hãy đóng tab chat.zalo.me; thử kết nối lại sau %ds...",
+                                    wait_after_close,
+                                )
+                                break
+
+                            if not self.ws_key:
+                                continue
+
+                            if n == 1 and cmd == 501 and s == 0:
+                                try:
+                                    parsed_data = _util.zws_decode(parsed, self.ws_key)
+                                except Exception as exc:
+                                    logger.warning("[ws] Giải mã gói cmd=501 lỗi: %s", exc)
+                                    continue
+                                user_msgs = (parsed_data.get("data") or {}).get("msgs") or []
+                                for msg_dict in user_msgs:
+                                    if isinstance(msg_dict, dict):
+                                        _dispatch(msg_dict)
+                except KeyboardInterrupt:
+                    self._condition.set()
+                    break
+                except (ConnectionClosedOK, ConnectionClosedError) as exc:
+                    if not self._condition.is_set():
+                        logger.warning("[ws] WebSocket bị đóng (%s). Kết nối lại sau %ds...", exc, wait_after_close)
+                except Exception as exc:
+                    if not self._condition.is_set():
+                        logger.warning("[ws] Lỗi WebSocket (%s: %s). Kết nối lại sau %ds...", type(exc).__name__, exc, wait_after_close)
+                finally:
+                    self._listening = False
+
+                if self._condition.is_set() or not getattr(self, "run_forever", True):
+                    break
+                self._condition.wait(wait_after_close)
 
         def set_typing(self, thread_id: str) -> None:
             self.setTyping(thread_id, ThreadType.USER)
