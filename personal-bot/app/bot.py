@@ -129,6 +129,7 @@ class DmReplyEngine:
         transport: ZaloTransport,
         own_uid: str,
         started_at_ms: int,
+        cloud_thread_id: str = "",
         sleep_fn=time.sleep,
         now_ms_fn=None,
         jitter_fn=None,
@@ -139,6 +140,7 @@ class DmReplyEngine:
         self.ai_router = ai_router
         self.transport = transport
         self.own_uid = str(own_uid or "").strip()
+        self.cloud_thread_id = str(cloud_thread_id or "").strip()
         self.started_at_ms = int(started_at_ms)
         self._sleep = sleep_fn
         self._now_ms = now_ms_fn or (lambda: int(time.time() * 1000))
@@ -371,9 +373,13 @@ class DmReplyEngine:
         if not thread_id_str:
             return
 
-        # Layer 1-3 anti-loop: self-to-self ("Cloud của tôi" / My Documents).
+        # Layer 1-3 anti-loop: self-to-self and "Cloud của tôi" (send2me_id / My Documents).
         # Also auto-capture any favorite sticker dropped into Cloud của tôi!
-        if self.own_uid and thread_id_str == self.own_uid:
+        is_cloud_thread = (
+            (bool(self.own_uid) and thread_id_str == self.own_uid)
+            or (bool(self.cloud_thread_id) and thread_id_str == self.cloud_thread_id)
+        )
+        if is_cloud_thread:
             if self.sticker_store is not None:
                 sticker = extract_sticker_from_message(message, message_object)
                 if sticker is not None:
@@ -812,6 +818,25 @@ class DmReplyEngine:
             self._pending_batches.clear()
 
 
+def _fetch_cloud_thread_id(creds: ZaloCredentials, headers: dict[str, str]) -> str:
+    """Fetch Zalo's real send2me_id ('Cloud của tôi' thread ID); zlapi overwrites it with uid."""
+    import requests
+    from zlapi import _util
+
+    try:
+        url = (
+            f"https://wpa.chat.zalo.me/api/login/getLoginInfo"
+            f"?imei={urllib.parse.quote(creds.imei)}&type=30&client_version=645&computer_name=Web&ts={_util.now()}"
+        )
+        resp = requests.get(url, headers=headers, cookies=creds.cookies, timeout=10)
+        data = resp.json().get("data") if resp.ok else None
+        if isinstance(data, dict):
+            return str(data.get("send2me_id") or "").strip()
+    except Exception as exc:
+        logger.debug("Không lấy được send2me_id (Cloud của tôi): %s", exc)
+    return ""
+
+
 def create_zalo_bot(
     *,
     config: AppConfig,
@@ -826,6 +851,10 @@ def create_zalo_bot(
     if creds.user_agent:
         # zlapi.State.login() uses module-level headers for getLoginInfo().
         zlapi_state.headers["User-Agent"] = creds.user_agent
+
+    cloud_thread_id = _fetch_cloud_thread_id(creds, dict(zlapi_state.headers))
+    if cloud_thread_id:
+        logger.info("[sticker] Đang theo dõi 'Cloud của tôi' (thread=%s) để tự bắt sticker mới.", cloud_thread_id)
 
     class PersonalAutoReplyBot(ZaloAPI):
         def __init__(self) -> None:
@@ -847,6 +876,7 @@ def create_zalo_bot(
                 ai_router=ai_router,
                 transport=self,
                 own_uid=str(self.uid or ""),
+                cloud_thread_id=cloud_thread_id,
                 started_at_ms=int(time.time() * 1000),
             )
 

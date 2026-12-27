@@ -165,6 +165,56 @@ class TestStickers(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_auto_capture_via_separate_cloud_thread_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = BotDatabase(Path(tmp) / "bot.db")
+            stickers_path = Path(tmp) / "stickers.json"
+            router = _StickerFakeRouter("unused")
+            transport = _StickerFakeTransport()
+            now_ms = 1_760_000_000_000
+            cfg = AppConfig(
+                db_path=str(Path(tmp) / "bot.db"),
+                zalo=ZaloConfig(),
+                ai=AiConfig(
+                    enabled=True,
+                    dry_run=False,
+                    debounce_ms=0,
+                    reply_delay_ms=0,
+                    stickers_enabled=True,
+                    stickers_path=str(stickers_path),
+                    provider_settings=ProviderSettings(groq_api_key="dummy"),
+                ),
+            )
+            engine = DmReplyEngine(
+                config=cfg,
+                db=db,
+                ai_router=router,
+                transport=transport,
+                own_uid="636317215721682479",
+                cloud_thread_id="4856986667684138652",
+                started_at_ms=now_ms,
+                sleep_fn=lambda _s: None,
+                now_ms_fn=lambda: now_ms,
+                jitter_fn=lambda: 0,
+            )
+            try:
+                engine.on_incoming_message(
+                    mid="cloud-1",
+                    author_id="636317215721682479",
+                    message={"id": 42831, "catId": 11752, "type": 3},
+                    message_object=SimpleNamespace(uidFrom="0", ts=str(now_ms), msgType="chat.sticker"),
+                    thread_id="4856986667684138652",
+                    thread_type=SimpleNamespace(name="USER"),
+                )
+                self.assertEqual(transport.sent, [])
+                self.assertEqual(transport.stickers, [])
+                self.assertIsNone(db.get_bot_state("ai_handover_until:4856986667684138652"))
+                entries = engine.sticker_store.list_entries()
+                self.assertEqual(len(entries), 1)
+                self.assertEqual((entries[0].sticker_id, entries[0].cate_id, entries[0].sticker_type), (42831, 11752, 3))
+            finally:
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
