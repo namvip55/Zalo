@@ -28,6 +28,7 @@ if (-not $TarCmd) {
 }
 
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$Utf8Bom = New-Object System.Text.UTF8Encoding($true)
 
 function Write-Utf8LfFile {
     param(
@@ -45,6 +46,15 @@ function Write-Utf8CrlfFile {
     )
     $Normalized = ($Content -replace "`r`n", "`n" -replace "`r", "`n") -replace "`n", "`r`n"
     [System.IO.File]::WriteAllText($Path, $Normalized, $Utf8NoBom)
+}
+
+function Write-Utf8BomCrlfFile {
+    param(
+        [string]$Path,
+        [string]$Content
+    )
+    $Normalized = ($Content -replace "`r`n", "`n" -replace "`r", "`n") -replace "`n", "`r`n"
+    [System.IO.File]::WriteAllText($Path, $Normalized, $Utf8Bom)
 }
 
 function Copy-CleanTree {
@@ -191,7 +201,9 @@ try {
         if (-not (Test-Path $SrcPs)) {
             throw "Thiếu script PowerShell bắt buộc cho gói Windows: $SrcPs"
         }
-        Copy-Item -Force -Path $SrcPs -Destination (Join-Path $WinStagedBot ("scripts\" + $PsFile))
+        $DstPs = Join-Path $WinStagedBot ("scripts\" + $PsFile)
+        $PsText = [System.IO.File]::ReadAllText($SrcPs, [System.Text.Encoding]::UTF8)
+        Write-Utf8BomCrlfFile -Path $DstPs -Content $PsText
     }
 
     foreach ($BatRel in @("start-windows.bat", "manage-windows.bat", "deploy-windows-vps.bat")) {

@@ -4,7 +4,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$ProgressPreference = "SilentlyContinue"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]3072
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PersonalBotDir = (Resolve-Path (Join-Path $ScriptDir "..")).Path
@@ -12,6 +13,26 @@ Set-Location $PersonalBotDir
 
 $env:PYTHONUTF8 = "1"
 $env:PYTHONUNBUFFERED = "1"
+
+function Invoke-Native {
+    param(
+        [string]$Exe,
+        [string[]]$Arguments = @(),
+        [switch]$Quiet
+    )
+    $PrevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        if ($Quiet) {
+            & $Exe @Arguments 2>$null | Out-Null
+        } else {
+            & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } | Out-Host
+        }
+        return [int]$LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $PrevPref
+    }
+}
 
 function Test-Python310Plus {
     param(
@@ -22,8 +43,9 @@ function Test-Python310Plus {
         return $false
     }
     try {
-        & $ExePath @PrefixArgs -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" 2>$null | Out-Null
-        return ($LASTEXITCODE -eq 0)
+        $ArgsAll = @($PrefixArgs) + @("-c", "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)")
+        $Code = Invoke-Native -Exe $ExePath -Arguments $ArgsAll -Quiet
+        return ($Code -eq 0)
     } catch {
         return $false
     }
@@ -64,22 +86,34 @@ function Find-Python310Plus {
 
 $PythonSpec = Find-Python310Plus
 if (-not $PythonSpec) {
-    Write-Host "[setup] Chưa tìm thấy Python 3.10+. Đang tải Python 3.12.8 (64-bit) chính thức..." -ForegroundColor Cyan
-    $PyUrl = "https://www.python.org/ftp/python/3.12.8/python-3.12.8-amd64.exe"
-    $InstallerPath = Join-Path $env:TEMP ("python-3.12.8-amd64-" + [guid]::NewGuid().ToString("N") + ".exe")
+    $OsVer = [System.Environment]::OSVersion.Version
+    if ($OsVer.Major -ge 10) {
+        $PyVersion = "3.12.8"
+        $PyFallbackFolder = "Python312"
+    } elseif ($OsVer.Major -eq 6 -and $OsVer.Minor -ge 3) {
+        $PyVersion = "3.11.9"
+        $PyFallbackFolder = "Python311"
+    } else {
+        throw "Hệ điều hành Windows NT $($OsVer.Major).$($OsVer.Minor) quá cũ. Cần Windows 8.1 / Server 2012 R2 trở lên."
+    }
+
+    Write-Host "[setup] Chưa tìm thấy Python 3.10+. Phát hiện Windows NT $($OsVer.Major).$($OsVer.Minor) — tải Python $PyVersion (64-bit) chính thức..." -ForegroundColor Cyan
+    $PyUrl = "https://www.python.org/ftp/python/$PyVersion/python-$PyVersion-amd64.exe"
+    $InstallerPath = Join-Path $env:TEMP ("python-$PyVersion-amd64-" + [guid]::NewGuid().ToString("N") + ".exe")
     try {
         Invoke-WebRequest -Uri $PyUrl -OutFile $InstallerPath -UseBasicParsing
-        Write-Host "[setup] Đang cài đặt Python 3.12.8 (silent, bản gọn nhẹ)..." -ForegroundColor Cyan
+        Write-Host "[setup] Đang cài đặt Python $PyVersion (silent, bản gọn nhẹ)..." -ForegroundColor Cyan
         $Proc = Start-Process -FilePath $InstallerPath -ArgumentList @(
             "/quiet",
             "InstallAllUsers=1",
             "PrependPath=1",
             "Include_test=0",
             "Include_doc=0",
-            "Include_tcltk=0"
+            "Include_tcltk=0",
+            "Include_launcher=0"
         ) -Wait -PassThru
         if ($Proc.ExitCode -ne 0) {
-            throw "Cài đặt Python thất bại (exit code $($Proc.ExitCode))."
+            throw "Cài đặt Python $PyVersion thất bại (exit code $($Proc.ExitCode))."
         }
     } finally {
         if (Test-Path $InstallerPath) {
@@ -93,8 +127,8 @@ if (-not $PythonSpec) {
     $PythonSpec = Find-Python310Plus
     if (-not $PythonSpec) {
         foreach ($FallbackPath in @(
-            "C:\Program Files\Python312\python.exe",
-            (Join-Path $env:LocalAppData "Programs\Python\Python312\python.exe")
+            "C:\Program Files\$PyFallbackFolder\python.exe",
+            (Join-Path $env:LocalAppData "Programs\Python\$PyFallbackFolder\python.exe")
         )) {
             if ((Test-Path $FallbackPath) -and (Test-Python310Plus -ExePath $FallbackPath)) {
                 $PythonSpec = @{ Exe = $FallbackPath; Args = @() }
@@ -107,7 +141,10 @@ if (-not $PythonSpec) {
     }
 }
 
-$PyVer = (& $PythonSpec.Exe @($PythonSpec.Args) --version 2>&1) -join " "
+$PrevPref = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+$PyVer = (& $PythonSpec.Exe @($PythonSpec.Args) --version 2>&1 | ForEach-Object { "$_" }) -join " "
+$ErrorActionPreference = $PrevPref
 Write-Host "[setup] Dùng Python: $PyVer ($($PythonSpec.Exe))" -ForegroundColor Green
 
 $DataDir = Join-Path $PersonalBotDir "data"
@@ -128,37 +165,38 @@ $VenvPy = Join-Path $VenvDir "Scripts\python.exe"
 $DepsMarker = Join-Path $VenvDir ".deps_ok"
 if (-not (Test-Path $VenvPy)) {
     Write-Host "[setup] Đang tạo môi trường ảo Python (.venv)..." -ForegroundColor Cyan
-    & $PythonSpec.Exe @($PythonSpec.Args) -m venv $VenvDir
-    if ($LASTEXITCODE -ne 0) {
-        throw "Tạo .venv thất bại (exit code $LASTEXITCODE)."
+    $Rc = Invoke-Native -Exe $PythonSpec.Exe -Arguments (@($PythonSpec.Args) + @("-m", "venv", $VenvDir))
+    if ($Rc -ne 0) {
+        throw "Tạo .venv thất bại (exit code $Rc)."
     }
 }
 
-Write-Host "[setup] Đang nâng cấp pip và cài đặt thư viện từ requirements.txt..." -ForegroundColor Cyan
-& $VenvPy -m pip install --upgrade pip
-if ($LASTEXITCODE -ne 0) {
-    throw "Nâng cấp pip thất bại (exit code $LASTEXITCODE)."
+Write-Host "[setup] Đang nâng cấp pip và cài đặt thư viện từ requirements.txt (--no-cache-dir)..." -ForegroundColor Cyan
+$Rc = Invoke-Native -Exe $VenvPy -Arguments @("-m", "pip", "install", "--no-cache-dir", "--upgrade", "pip")
+if ($Rc -ne 0) {
+    throw "Nâng cấp pip thất bại (exit code $Rc)."
 }
-& $VenvPy -m pip install -r (Join-Path $PersonalBotDir "requirements.txt")
-if ($LASTEXITCODE -ne 0) {
-    throw "Cài thư viện từ requirements.txt thất bại (exit code $LASTEXITCODE)."
+$Rc = Invoke-Native -Exe $VenvPy -Arguments @("-m", "pip", "install", "--no-cache-dir", "-r", (Join-Path $PersonalBotDir "requirements.txt"))
+if ($Rc -ne 0) {
+    throw "Cài thư viện từ requirements.txt thất bại (exit code $Rc)."
 }
 Set-Content -Path $DepsMarker -Value "ok" -Encoding ASCII
 
 Write-Host "[test] Đang chạy unit tests..." -ForegroundColor Cyan
-& $VenvPy -m unittest discover -s (Join-Path $PersonalBotDir "tests") -t $PersonalBotDir
-if ($LASTEXITCODE -ne 0) {
-    throw "Unit tests thất bại (exit code $LASTEXITCODE)."
+$Rc = Invoke-Native -Exe $VenvPy -Arguments @("-m", "unittest", "discover", "-s", (Join-Path $PersonalBotDir "tests"), "-t", $PersonalBotDir)
+if ($Rc -ne 0) {
+    throw "Unit tests thất bại (exit code $Rc)."
 }
 
 Write-Host ""
 Write-Host "[check] Kiểm tra nhanh cấu hình (không chặn deploy nếu có cảnh báo)..." -ForegroundColor Cyan
-& $VenvPy (Join-Path $PersonalBotDir "run.py") groq-keys list
-if ($LASTEXITCODE -ne 0) { Write-Host "[cảnh báo] Không kiểm tra được danh sách Groq keys." -ForegroundColor Yellow }
-& $VenvPy (Join-Path $PersonalBotDir "run.py") stickers list
-if ($LASTEXITCODE -ne 0) { Write-Host "[cảnh báo] Không kiểm tra được danh sách sticker." -ForegroundColor Yellow }
-& $VenvPy (Join-Path $PersonalBotDir "run.py") check-session
-if ($LASTEXITCODE -ne 0) { Write-Host "[cảnh báo] Chưa xác thực được phiên Zalo ngay lúc này (bot vẫn sẽ được cấu hình chạy nền)." -ForegroundColor Yellow }
+$RunPy = Join-Path $PersonalBotDir "run.py"
+$Rc = Invoke-Native -Exe $VenvPy -Arguments @($RunPy, "groq-keys", "list")
+if ($Rc -ne 0) { Write-Host "[cảnh báo] Không kiểm tra được danh sách Groq keys." -ForegroundColor Yellow }
+$Rc = Invoke-Native -Exe $VenvPy -Arguments @($RunPy, "stickers", "list")
+if ($Rc -ne 0) { Write-Host "[cảnh báo] Không kiểm tra được danh sách sticker." -ForegroundColor Yellow }
+$Rc = Invoke-Native -Exe $VenvPy -Arguments @($RunPy, "check-session")
+if ($Rc -ne 0) { Write-Host "[cảnh báo] Chưa xác thực được phiên Zalo ngay lúc này (bot vẫn sẽ được cấu hình chạy nền)." -ForegroundColor Yellow }
 
 function Stop-ExistingBotProcesses {
     param([string]$TargetDir)
@@ -182,7 +220,7 @@ function Stop-ExistingBotProcesses {
 }
 
 $TaskName = "ZaloPersonalAI"
-& schtasks.exe /End /TN $TaskName 2>$null | Out-Null
+[void](Invoke-Native -Exe "schtasks.exe" -Arguments @("/End", "/TN", $TaskName) -Quiet)
 Stop-ExistingBotProcesses -TargetDir $PersonalBotDir
 
 $Identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -210,9 +248,9 @@ if ($IsAdmin) {
     } else {
         Write-Host "[service] Đăng ký Scheduled Task '$TaskName' bằng schtasks.exe..." -ForegroundColor Cyan
         $TrValue = "`"$VenvPy`" $TaskArgs"
-        & schtasks.exe /Create /F /TN $TaskName /SC ONSTART /RU SYSTEM /RL HIGHEST /TR $TrValue | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw "Tạo Scheduled Task bằng schtasks thất bại (exit code $LASTEXITCODE)."
+        $Rc = Invoke-Native -Exe "schtasks.exe" -Arguments @("/Create", "/F", "/TN", $TaskName, "/SC", "ONSTART", "/RU", "SYSTEM", "/RL", "HIGHEST", "/TR", $TrValue) -Quiet
+        if ($Rc -ne 0) {
+            throw "Tạo Scheduled Task bằng schtasks thất bại (exit code $Rc)."
         }
     }
 
@@ -221,7 +259,7 @@ if ($IsAdmin) {
         if ($HasScheduledTaskCmdlets) {
             Start-ScheduledTask -TaskName $TaskName
         } else {
-            & schtasks.exe /Run /TN $TaskName | Out-Null
+            [void](Invoke-Native -Exe "schtasks.exe" -Arguments @("/Run", "/TN", $TaskName) -Quiet)
         }
         Start-Sleep -Seconds 2
         if (Test-Path $LogFile) {
@@ -242,7 +280,10 @@ if ($IsAdmin) {
 } else {
     Write-Host "[cảnh báo] Không chạy bằng quyền Administrator — chuyển sang tự khởi động theo user hiện tại." -ForegroundColor Yellow
     $AutostartScript = Join-Path $ScriptDir "autostart-windows.ps1"
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $AutostartScript -Install
+    $Rc = Invoke-Native -Exe "powershell.exe" -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $AutostartScript, "-Install")
+    if ($Rc -ne 0) {
+        throw "Cài tự khởi động user thất bại (exit code $Rc)."
+    }
     if (-not $SkipStart) {
         Start-Process -FilePath $VenvPy -ArgumentList "run.py start --log-file logs\personal-bot.log" -WorkingDirectory $PersonalBotDir -WindowStyle Hidden
         Start-Sleep -Seconds 2
