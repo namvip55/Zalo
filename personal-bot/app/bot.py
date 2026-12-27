@@ -770,7 +770,12 @@ class DmReplyEngine:
                     logger.warning("Không gửi được AI_FALLBACK_MESSAGE tới %s: %s", thread_id, send_exc)
             return
 
-        clean_text, sticker_tag = parse_sticker_tag(result.text)
+        known_sticker_names = (
+            [e.name for e in self.sticker_store.list_entries()]
+            if self.sticker_store is not None
+            else ()
+        )
+        clean_text, sticker_tag = parse_sticker_tag(result.text, known_names=known_sticker_names)
         matched_sticker = (
             self.sticker_store.find_by_name(sticker_tag)
             if (sticker_tag and self.config.ai.stickers_enabled and self.sticker_store is not None)
@@ -847,24 +852,31 @@ class DmReplyEngine:
                 return
 
         sent_sticker_name = ""
-        if matched_sticker is not None and (not clean_text or self._random() <= self.config.ai.sticker_chance):
-            if clean_text and self.config.ai.reply_delay_ms > 0:
-                self._sleep(0.5)
-            if self._can_reply(thread_id, latest.generation):
-                try:
-                    sticker_mid = self.transport.send_sticker(
-                        sticker_type=matched_sticker.sticker_type,
-                        sticker_id=matched_sticker.sticker_id,
-                        cate_id=matched_sticker.cate_id,
-                        thread_id=thread_id,
-                    )
-                    self._remember_bot_sent_id(sticker_mid)
-                    sent_sticker_name = matched_sticker.name
-                    if not sent_msg_id:
-                        sent_msg_id = sticker_mid
-                    logger.info("[sticker] Đã gửi kèm sticker '%s' tới thread=%s", matched_sticker.name, thread_id)
-                except Exception as exc:
-                    logger.warning("[sticker] Gửi sticker '%s' lỗi thread=%s: %s", matched_sticker.name, thread_id, exc)
+        if matched_sticker is not None:
+            if not clean_text or self._random() <= self.config.ai.sticker_chance:
+                if clean_text and self.config.ai.reply_delay_ms > 0:
+                    self._sleep(0.5)
+                if self._can_reply(thread_id, latest.generation):
+                    try:
+                        sticker_mid = self.transport.send_sticker(
+                            sticker_type=matched_sticker.sticker_type,
+                            sticker_id=matched_sticker.sticker_id,
+                            cate_id=matched_sticker.cate_id,
+                            thread_id=thread_id,
+                        )
+                        self._remember_bot_sent_id(sticker_mid)
+                        sent_sticker_name = matched_sticker.name
+                        if not sent_msg_id:
+                            sent_msg_id = sticker_mid
+                        logger.info("[sticker] Đã gửi kèm sticker '%s' tới thread=%s", matched_sticker.name, thread_id)
+                    except Exception as exc:
+                        logger.warning("[sticker] Gửi sticker '%s' lỗi thread=%s: %s", matched_sticker.name, thread_id, exc)
+            else:
+                logger.info(
+                    "[sticker] Bỏ qua sticker '%s' do AI_STICKER_CHANCE=%.2f.",
+                    matched_sticker.name,
+                    self.config.ai.sticker_chance,
+                )
 
         if not clean_text and not sent_sticker_name:
             return

@@ -90,7 +90,7 @@ class AiConfig:
     block_user_ids: frozenset[str] = frozenset()
     stickers_enabled: bool = True
     stickers_path: str = ""
-    sticker_chance: float = 0.5
+    sticker_chance: float = 1.0
     provider_settings: ProviderSettings = ProviderSettings()
 
 
@@ -301,7 +301,7 @@ def load_config(env_path: str | Path | None = None, base_dir: str | Path | None 
         block_user_ids=_parse_csv_set(merged.get("AI_BLOCK_USER_IDS")),
         stickers_enabled=_parse_bool(merged.get("AI_STICKERS_ENABLED"), True),
         stickers_path=stickers_path,
-        sticker_chance=_parse_float(merged.get("AI_STICKER_CHANCE"), 0.5, minimum=0.0, maximum=1.0),
+        sticker_chance=_parse_float(merged.get("AI_STICKER_CHANCE"), 1.0, minimum=0.0, maximum=1.0),
         provider_settings=provider_settings,
     )
 

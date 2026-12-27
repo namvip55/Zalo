@@ -215,6 +215,91 @@ class TestStickers(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_bare_and_variant_sticker_tags(self) -> None:
+        known = ["ninh", "hoi_cham"]
+        self.assertEqual(
+            parse_sticker_tag("bỏ qua cho em.\n[ninh]", known_names=known),
+            ("bỏ qua cho em.", "ninh"),
+        )
+        self.assertEqual(
+            parse_sticker_tag("cụ thể được.\n[hoi_cham]", known_names=known),
+            ("cụ thể được.", "hoi_cham"),
+        )
+        self.assertEqual(
+            parse_sticker_tag("Ủa sao thế [hoi-cham]", known_names=known),
+            ("Ủa sao thế", "hoi_cham"),
+        )
+        self.assertEqual(
+            parse_sticker_tag("Dạ ok anh [sticker=hoi_cham]", known_names=known),
+            ("Dạ ok anh", "hoi_cham"),
+        )
+        self.assertEqual(
+            parse_sticker_tag("Dạ ok anh [sticker ninh]", known_names=known),
+            ("Dạ ok anh", "ninh"),
+        )
+        self.assertEqual(
+            parse_sticker_tag("[1] Lưu ý [quan trọng]", known_names=known),
+            ("[1] Lưu ý [quan trọng]", None),
+        )
+
+    def test_bare_sticker_tag_stripped_and_sent_by_engine(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = BotDatabase(Path(tmp) / "bot.db")
+            stickers_path = Path(tmp) / "stickers.json"
+            store = StickerStore(stickers_path)
+            store.add(17027, 10068, 3, name="ninh", desc="nịnh nọt")
+            store.add(38578, 11482, 3, name="hoi_cham", desc="khó hiểu")
+
+            router = _StickerFakeRouter("Dạ để em nhắn lại nha\n[ninh]")
+            transport = _StickerFakeTransport()
+            now_ms = 1_760_000_000_000
+            cfg = AppConfig(
+                db_path=str(Path(tmp) / "bot.db"),
+                zalo=ZaloConfig(),
+                ai=AiConfig(
+                    enabled=True,
+                    dry_run=False,
+                    debounce_ms=0,
+                    reply_delay_ms=0,
+                    user_cooldown_ms=0,
+                    stickers_enabled=True,
+                    stickers_path=str(stickers_path),
+                    sticker_chance=1.0,
+                    provider_settings=ProviderSettings(groq_api_key="dummy"),
+                ),
+            )
+            engine = DmReplyEngine(
+                config=cfg,
+                db=db,
+                ai_router=router,
+                transport=transport,
+                own_uid="999",
+                started_at_ms=now_ms,
+                sleep_fn=lambda _s: None,
+                now_ms_fn=lambda: now_ms,
+                jitter_fn=lambda: 0,
+                random_fn=lambda: 0.99,
+            )
+            try:
+                engine.on_incoming_message(
+                    mid="b1",
+                    author_id="111",
+                    message="cảm ơn nhé",
+                    message_object=SimpleNamespace(uidFrom="111", ts=str(now_ms + 100), msgType="webchat"),
+                    thread_id="111",
+                    thread_type=SimpleNamespace(name="USER"),
+                )
+                self.assertEqual(transport.sent[0]["text"], "Dạ để em nhắn lại nha")
+                self.assertNotIn("[ninh]", transport.sent[0]["text"])
+                self.assertEqual(
+                    transport.stickers,
+                    [{"sticker_type": 3, "sticker_id": 17027, "cate_id": 10068, "thread_id": "111"}],
+                )
+                self.assertIn("[sticker:ninh]", router.notes[0])
+                self.assertIsNotNone(store.find_by_name("hoi-cham"))
+            finally:
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

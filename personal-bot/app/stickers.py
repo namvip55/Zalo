@@ -3,11 +3,17 @@ from __future__ import annotations
 import json
 import re
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-_STICKER_TAG_RE = re.compile(r"\[sticker\s*:\s*([^\]]+?)\s*\]", re.IGNORECASE)
+_STICKER_TAG_RE = re.compile(r"\[sticker\s*[:=\s]\s*([^\]]+?)\s*\]", re.IGNORECASE)
+_BARE_BRACKET_RE = re.compile(r"\[([^\[\]]{1,48})\]")
+
+
+def _normalize_sticker_key(name: str) -> str:
+    return re.sub(r"[\s\-]+", "_", (name or "").strip().lower())
 
 
 @dataclass(frozen=True)
@@ -61,21 +67,42 @@ def extract_sticker_from_message(message: Any, message_object: Any) -> tuple[int
     return (sticker_id, cate_id, sticker_type)
 
 
-def parse_sticker_tag(text: str) -> tuple[str, str | None]:
-    """Strip all [sticker:<name>] tags from text and return (cleaned_text, first_tag_or_None)."""
+def parse_sticker_tag(text: str, known_names: Iterable[str] | None = None) -> tuple[str, str | None]:
+    """Strip [sticker:<name>] tags (and bare [<known_name>] LLM variants) from text."""
     if not text:
         return "", None
     first_tag: str | None = None
 
-    def _replace(match: re.Match[str]) -> str:
+    def _replace_explicit(match: re.Match[str]) -> str:
         nonlocal first_tag
         name = match.group(1).strip()
         if first_tag is None and name:
             first_tag = name
         return ""
 
-    cleaned = _STICKER_TAG_RE.sub(_replace, text)
+    cleaned = _STICKER_TAG_RE.sub(_replace_explicit, text)
+
+    if known_names:
+        known_map: dict[str, str] = {}
+        for raw_name in known_names:
+            norm = _normalize_sticker_key(raw_name)
+            if norm and norm not in known_map:
+                known_map[norm] = raw_name.strip()
+        if known_map:
+            def _replace_bare(match: re.Match[str]) -> str:
+                nonlocal first_tag
+                key = _normalize_sticker_key(match.group(1))
+                canonical = known_map.get(key)
+                if canonical is None:
+                    return match.group(0)
+                if first_tag is None:
+                    first_tag = canonical
+                return ""
+
+            cleaned = _BARE_BRACKET_RE.sub(_replace_bare, cleaned)
+
     cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
     return cleaned, first_tag
 
@@ -198,9 +225,14 @@ class StickerStore:
         target = (name or "").strip().lower()
         if not target:
             return None
+        target_norm = _normalize_sticker_key(target)
         with self._lock:
-            for entry in self._load_unlocked():
+            entries = self._load_unlocked()
+            for entry in entries:
                 if entry.name.lower() == target:
+                    return entry
+            for entry in entries:
+                if _normalize_sticker_key(entry.name) == target_norm:
                     return entry
         return None
 
@@ -209,10 +241,12 @@ class StickerStore:
         if not entries:
             return ""
         items = [f"{e.name} ({e.desc})" if e.desc else e.name for e in entries]
+        example_name = entries[0].name
         return (
             "Sticker Zalo yêu thích có sẵn: "
             + ", ".join(items)
             + ". Nếu thật sự hợp cảm xúc (chào hỏi, cười, đồng ý, trêu nhẹ...), "
-            "bạn có thể gắn DUY NHẤT 1 thẻ dạng [sticker:tên_sticker] ở cuối tin nhắn; "
-            "không lạm dụng ở mọi tin."
+            f"bạn có thể gắn DUY NHẤT 1 thẻ ở cuối tin nhắn. "
+            f"LUÔN viết đúng dạng [sticker:tên] (ví dụ [sticker:{example_name}]), "
+            "không viết thiếu chữ sticker:; không lạm dụng ở mọi tin."
         )
