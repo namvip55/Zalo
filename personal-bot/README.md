@@ -49,6 +49,18 @@ trên **tài khoản Zalo cá nhân** bằng chuỗi **API AI miễn phí có t�
 - **An toàn PM2**: khi `AI_REPLY_ENABLED=0` hoặc chưa điền cookies/IMEI, tiến trình đứng chờ sạch sẽ
   thay vì crash-loop.
 
+## Phân loại 3 tầng (Khách NeVPS vs Bạn bè/Gia đình) & RAG NeVPS
+
+Bot tự nhận diện ngữ cảnh người nhắn để **bật RAG NeVPS cho khách mua VPS** và **giữ giọng trò chuyện tự nhiên (tắt RAG) cho bạn bè/người nhà**:
+
+- **3 tầng định tuyến (`app/nevps_rag.py` + `app/ai_router.py`):** `customer` (khách NeVPS, có BM25 RAG + giá live), `personal` (bạn bè/gia đình, không chèn thông tin bán VPS), và `neutral` (người lạ chưa rõ mục đích).
+- **Lệnh chủ tài khoản ngay trong đoạn chat 1-1:**
+  - `/mode vps` (hoặc `/mode khach`, `/mode customer`) — khóa là khách NeVPS (bật RAG).
+  - `/mode ban` (hoặc `/mode personal`, `/mode family`, `/mode gd`) — khóa là bạn bè/người nhà (tắt RAG).
+  - `/mode auto` — trả về tự nhận diện.
+- **Biến `.env` chính:** `AI_RAG_ENABLED=1`, `AI_RAG_KNOWLEDGE_PATH=./knowledge/nevps_kb.md`, `AI_RAG_CATALOG_URL=https://nevps.cloud/api/catalog`, `AI_RAG_CATALOG_TTL_SEC=600`, `AI_RAG_TOP_K=3`, `AI_AUTO_MODE_TTL_DAYS=7`, `AI_PERSONAL_USER_IDS`.
+- **Hạ tầng live & đồng bộ:** Đang chạy live trên VPS Linux **`#36083`** (`vps-621-6nwhdrtx`) bằng PM2 `zalo-personal-ai`. Khi `../Đại lý VPS- vps1k.net/src/lib/rag/knowledge-base.ts` đổi chính sách/tính năng, cập nhật lại `knowledge/nevps_kb.md` (xem thêm `../Đại lý VPS- vps1k.net/docs/13-HE-SINH-THAI-VA-LIEN-KET-DU-AN.md`).
+
 ## Triển khai trên máy tính cá nhân (Windows / macOS / Linux)
 
 Không cần VPS hay PM2 — bạn có thể chạy trực tiếp trên máy tính cá nhân:

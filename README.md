@@ -111,6 +111,13 @@ cd ../personal-bot && python -m unittest discover -s tests
 - [Bot commands và nghiệp vụ](bot/README.md)
 - [VPS setup](bot/VPS_SETUP.md)
 - [Web dashboard](web/README.md)
+- [AGENTS.md — Hướng dẫn liên kết hệ sinh thái](AGENTS.md)
+
+## Liên kết hệ sinh thái NeVPS
+
+- Bản đồ 6 repo liên kết: `../Đại lý VPS- vps1k.net/docs/13-HE-SINH-THAI-VA-LIEN-KET-DU-AN.md`
+- Trên VPS Linux **`#36083`** (`vps-621-6nwhdrtx`), chỉ **`personal-bot/`** đang chạy thật (PM2 `zalo-personal-ai`, dùng chung với `nevps-customer-agent-runner.service` và `fb-bot`/`fb-tunnel`); `bot/` và `web/` chưa triển khai lên máy này.
+- `personal-bot` dùng tri thức `personal-bot/knowledge/nevps_kb.md` + API live `https://nevps.cloud/api/catalog`, và hỗ trợ nhập cookies/IMEI từ file `.nvault` của extension `multi-account-vault` (`../template-extension-chorme/`).
 
 ## License
 
