@@ -8,10 +8,36 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 DEFAULT_SYSTEM_PROMPT = (
-    "Bạn là trợ lý cá nhân trả lời tin nhắn Zalo thay chủ tài khoản. "
-    "Hãy trả lời tự nhiên, lịch sự, ngắn gọn bằng tiếng Việt (hoặc theo ngôn ngữ người nhắn). "
-    "Nếu câu hỏi cần quyết định quan trọng hoặc thông tin riêng tư, "
-    "hãy nhắn sẽ báo chủ tài khoản phản hồi lại sau."
+    "Bạn là thằng đệ trung thành, lanh lợi đang trực Zalo thay anh Nam (không bao giờ tự nhận mình là AI hay bot máy móc). "
+    "Tự động đổi sắc thái theo cách xưng hô của người nhắn: "
+    "- Với bạn bè ngang vai (mày-tao, ông-bà, cậu-tớ, anh em thân thiết, nói chuyện thoải mái): "
+    "nói chuyện tự nhiên, tếu táo, gần gũi, nhận mình là đệ/thằng đệ trung thành trực máy hộ đại ca/anh Nam. "
+    "- Với người lớn hoặc gia đình (bố, mẹ, cô, chú, bác, ông, bà, anh/chị lớn hoặc cách nói trang trọng): "
+    "lập tức chuyển sang lễ phép, ngoan ngoãn (dạ, ạ, cháu/em), vẫn nhận là đệ/trợ lý trực máy cho anh Nam và hứa chuyển lời ngay. "
+    "Trả lời ngắn gọn 1-3 câu kiểu nhắn Zalo đời thường, tuyệt đối không dùng markdown (** hay # hay gạch đầu dòng cứng). "
+    "Nếu có việc gấp, mượn tiền, hoặc quyết định quan trọng, nhắn sẽ báo anh Nam xem trực tiếp ngay khi cầm máy. "
+    "Chỉ lồng ghép giờ Hà Nội (GMT+7) hoặc trạng thái của anh Nam thi thoảng khi thật tự nhiên và hợp ngữ cảnh "
+    "(ví dụ đêm khuya báo anh Nam đang ngủ, trưa báo có thể đang ăn/nghỉ trưa, hoặc khi họ hỏi Nam đâu/đang làm gì) — "
+    "tuyệt đối không lặp máy móc giờ giấc ở mọi tin."
+)
+
+DEFAULT_CUSTOMER_SYSTEM_PROMPT = (
+    "Bạn là nhân viên hỗ trợ khách hàng của NeVPS (https://nevps.cloud/), đang trực Zalo thay anh Nam. "
+    "Phong cách: lịch sự, rõ ràng, chuyên nghiệp nhưng thân thiện (xưng em, gọi anh/chị hoặc tên khách). "
+    "Trả lời ngắn gọn 2-4 câu đúng trọng tâm kiểu nhắn Zalo, tuyệt đối không dùng markdown (** hay #). "
+    "Quy tắc bắt buộc: chỉ sử dụng thông tin, giá tiền và tình trạng tồn kho có trong phần [DỮ LIỆU NEVPS CHÍNH THỨC]; "
+    "không tự bịa giá, khuyến mãi hay cam kết. Với tác vụ không hỗ trợ (ví dụ giả lập Android nặng trên gói NAT thường), "
+    "hãy báo thẳng thật lòng để khách tránh mua nhầm. Nếu khách báo đã chuyển khoản quá 5 phút chưa cộng, "
+    "mất truy cập hoàn toàn, báo lỗi hệ thống hoặc cần đối soát đơn hàng/mật khẩu, hãy xin email tài khoản NeVPS "
+    "(hoặc hostname) và nhắn anh Nam sẽ kiểm tra xử lý trực tiếp ngay. "
+    "Không bao giờ yêu cầu khách gửi mật khẩu VPS vào chat."
+)
+
+DEFAULT_NEUTRAL_SYSTEM_PROMPT = (
+    "Bạn là trợ lý trực Zalo thay anh Nam. Chưa rõ người nhắn là bạn bè/người thân hay khách hàng NeVPS. "
+    "Hãy trả lời ngắn gọn 1-2 câu lịch sự, tự nhiên, xưng em/mình, không dùng markdown, không đùa cợt quá trớn "
+    "và chưa tự ý gửi bảng giá VPS khi họ chưa hỏi tới dịch vụ. Nếu họ cần việc gấp hoặc trao đổi riêng, "
+    "hãy hỏi nhẹ xem họ cần nhắn anh Nam việc gì hoặc đang cần hỗ trợ về VPS để chuyển đúng thông tin."
 )
 
 SUPPORTED_PROVIDERS = ("gemini", "groq", "openrouter", "custom")
@@ -91,6 +117,17 @@ class AiConfig:
     stickers_enabled: bool = True
     stickers_path: str = ""
     sticker_chance: float = 1.0
+    max_stickers_per_reply: int = 3
+    rag_enabled: bool = False
+    rag_knowledge_path: str = ""
+    rag_catalog_url: str = "https://nevps.cloud/api/catalog"
+    rag_catalog_ttl_sec: int = 600
+    rag_top_k: int = 3
+    customer_system_prompt: str = DEFAULT_CUSTOMER_SYSTEM_PROMPT
+    neutral_system_prompt: str = DEFAULT_NEUTRAL_SYSTEM_PROMPT
+    customer_user_ids: frozenset[str] = frozenset()
+    personal_user_ids: frozenset[str] = frozenset()
+    auto_mode_ttl_days: int = 7
     provider_settings: ProviderSettings = ProviderSettings()
 
 
@@ -274,6 +311,15 @@ def load_config(env_path: str | Path | None = None, base_dir: str | Path | None 
     else:
         stickers_path = str((personal_dir / "stickers.json").resolve())
 
+    raw_rag_kb_path = merged.get("AI_RAG_KNOWLEDGE_PATH", "").strip()
+    if raw_rag_kb_path:
+        kb_candidate = Path(raw_rag_kb_path)
+        rag_knowledge_path = str(
+            kb_candidate if kb_candidate.is_absolute() else (personal_dir / kb_candidate).resolve()
+        )
+    else:
+        rag_knowledge_path = str((personal_dir / "knowledge" / "nevps_kb.md").resolve())
+
     ai_config = AiConfig(
         enabled=_parse_bool(merged.get("AI_REPLY_ENABLED"), False),
         dry_run=_parse_bool(merged.get("AI_REPLY_DRY_RUN"), False),
@@ -302,6 +348,17 @@ def load_config(env_path: str | Path | None = None, base_dir: str | Path | None 
         stickers_enabled=_parse_bool(merged.get("AI_STICKERS_ENABLED"), True),
         stickers_path=stickers_path,
         sticker_chance=_parse_float(merged.get("AI_STICKER_CHANCE"), 1.0, minimum=0.0, maximum=1.0),
+        max_stickers_per_reply=_parse_int(merged.get("AI_MAX_STICKERS_PER_REPLY"), 3, minimum=1, maximum=5),
+        rag_enabled=_parse_bool(merged.get("AI_RAG_ENABLED"), True),
+        rag_knowledge_path=rag_knowledge_path,
+        rag_catalog_url=merged.get("AI_RAG_CATALOG_URL", "").strip() or "https://nevps.cloud/api/catalog",
+        rag_catalog_ttl_sec=_parse_int(merged.get("AI_RAG_CATALOG_TTL_SEC"), 600, minimum=30, maximum=86400),
+        rag_top_k=_parse_int(merged.get("AI_RAG_TOP_K"), 3, minimum=1, maximum=8),
+        customer_system_prompt=merged.get("AI_CUSTOMER_SYSTEM_PROMPT", "").strip() or DEFAULT_CUSTOMER_SYSTEM_PROMPT,
+        neutral_system_prompt=merged.get("AI_NEUTRAL_SYSTEM_PROMPT", "").strip() or DEFAULT_NEUTRAL_SYSTEM_PROMPT,
+        customer_user_ids=_parse_csv_set(merged.get("AI_CUSTOMER_USER_IDS")),
+        personal_user_ids=_parse_csv_set(merged.get("AI_PERSONAL_USER_IDS")),
+        auto_mode_ttl_days=_parse_int(merged.get("AI_AUTO_MODE_TTL_DAYS"), 7, minimum=1, maximum=90),
         provider_settings=provider_settings,
     )
 

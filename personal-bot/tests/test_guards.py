@@ -21,9 +21,23 @@ class _FakeRouter(AiRouter):
         self.reply_text = reply_text
         self.calls: list[dict] = []
 
-    def generate_reply(self, *, history, user_message, sender_name=""):
+    def generate_reply(
+        self,
+        *,
+        history,
+        user_message,
+        sender_name="",
+        extra_system_note="",
+        system_prompt_override=None,
+    ):
         self.calls.append(
-            {"history": list(history), "user_message": user_message, "sender_name": sender_name}
+            {
+                "history": list(history),
+                "user_message": user_message,
+                "sender_name": sender_name,
+                "extra_system_note": extra_system_note,
+                "system_prompt_override": system_prompt_override,
+            }
         )
         return AiReplyResult(
             text=self.reply_text,

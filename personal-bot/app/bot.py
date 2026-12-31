@@ -10,7 +10,7 @@ import time
 import urllib.parse
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -18,7 +18,8 @@ from .ai_router import AiExhaustedError, AiRouter
 from .config import AppConfig, is_within_active_hours
 from .cookies import ZaloCredentials
 from .db import BotDatabase
-from .stickers import StickerStore, extract_sticker_from_message, parse_sticker_tag
+from .nevps_rag import NevpsRagService, detect_message_intent
+from .stickers import StickerStore, extract_sticker_from_message, parse_sticker_tag, parse_sticker_tags
 
 logger = logging.getLogger("personal-bot")
 
@@ -31,20 +32,83 @@ _RESET_COMMANDS = frozenset({"/reset", "/clear"})
 _RESET_REPLY_TEXT = "Đã làm mới ngữ cảnh trò chuyện. Bạn cần hỗ trợ gì tiếp ạ?"
 _WS_HEARTBEAT_INTERVAL_SEC = 25.0
 _GLOBAL_PAUSED_STATE_KEY = "ai_global_paused"
+_OWNER_STATUS_STATE_KEY = "ai_owner_status"
+_HANOI_TZ = timezone(timedelta(hours=7))
+_VI_WEEKDAYS = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật")
+_CONTACT_MODE_PREFIX = "ai_contact_mode:"
+_AUTO_MODE_PREFIX = "ai_auto_mode:"
+_MODE_CUSTOMER_COMMANDS = frozenset({"/mode vps", "/mode khach", "/mode khách", "/mode customer"})
+_MODE_PERSONAL_COMMANDS = frozenset({"/mode ban", "/mode bạn", "/mode personal", "/mode family", "/mode gd"})
+_MODE_AUTO_COMMANDS = frozenset({"/mode auto"})
 _CLOUD_OFF_COMMANDS = frozenset({"/bot off", "/bot tat", "/bot tắt", "/ai off"})
 _CLOUD_ON_COMMANDS = frozenset({"/bot on", "/bot bat", "/bot bật", "/ai on"})
 _CLOUD_RESUME_COMMANDS = frozenset({"/bot resume", "/bot now", "/bot r", "/ai resume"})
 _CLOUD_STATUS_COMMANDS = frozenset({"/bot status", "/bot st", "/bot", "/ai status"})
+_CLOUD_MODES_COMMANDS = frozenset({"/bot modes", "/bot contacts", "/bot khach", "/bot khách"})
 _CLOUD_HELP_COMMANDS = frozenset({"/bot help", "/bot ?", "/ai help"})
+_CLOUD_OWNER_STATUS_CLEAR = frozenset({"auto", "clear", "off", "reset"})
 _CLOUD_HELP_TEXT = (
     "🤖 Lệnh điều khiển bot (My Documents):\n"
     "• /bot on (hoặc /bot bat) — Bật bot toàn cục\n"
     "• /bot off (hoặc /bot tat) — Tắt bot toàn cục\n"
     "• /bot resume — Bật ngay & gỡ hết chờ handover 10p\n"
     "• /bot status — Xem trạng thái & lượt trả lời hôm nay\n"
+    "• /bot modes — Xem danh sách khách VPS / bạn bè đã gắn nhãn\n"
+    "• /status <việc đang làm> — Báo trạng thái tạm cho đệ (vd: /status đang đi cafe)\n"
+    "• /status auto — Xóa trạng thái tay, quay về lịch giờ Hà Nội GMT+7\n"
     "• /bot help — Hiện bảng lệnh này\n"
+    "Trong chat với từng người (chủ máy gõ):\n"
+    "• /mode vps (hoặc /mode khach) — Khóa là khách NeVPS (bật RAG)\n"
+    "• /mode ban (hoặc /mode family) — Khóa là bạn bè/người nhà (tắt RAG)\n"
+    "• /mode auto — Trả về tự nhận diện (mặc định bạn bè, hỏi VPS tự bật RAG)\n"
+    "• /ai off | /ai on — Tắt/bật hẳn bot cho người đó\n"
     "(Thả sticker vào đây để bot tự lưu sticker yêu thích.)"
 )
+
+
+def build_hanoi_time_context(
+    now_ms: int,
+    *,
+    owner_status: str = "",
+    contact_mode: str = "personal",
+) -> str:
+    """Build current Hanoi (GMT+7) time & anh Nam schedule hint for the AI prompt."""
+    dt = datetime.fromtimestamp(now_ms / 1000.0, tz=_HANOI_TZ)
+    weekday = _VI_WEEKDAYS[dt.weekday()]
+    minutes = dt.hour * 60 + dt.minute
+
+    if minutes >= 23 * 60 + 30 or minutes < 7 * 60 + 30:
+        period = "đêm khuya / rạng sáng"
+        default_hint = (
+            "anh Nam đang nghỉ đêm (sáng mai sẽ kiểm tra trực tiếp; riêng nạp VietQR & thuê VPS trên nevps.cloud vẫn tự động 24/7)"
+            if contact_mode == "customer"
+            else "anh Nam khả năng cao đang ngủ (đêm rồi, nếu hợp thì bảo đại ca/anh Nam đang ngủ, để đệ ghi lại sáng mai báo)"
+        )
+    elif minutes < 11 * 60 + 30:
+        period = "buổi sáng"
+        default_hint = "anh Nam có thể đang bận làm việc/học buổi sáng"
+    elif minutes < 13 * 60 + 30:
+        period = "buổi trưa"
+        default_hint = "anh Nam có thể đang ăn trưa hoặc nghỉ trưa"
+    elif minutes < 18 * 60:
+        period = "buổi chiều"
+        default_hint = "anh Nam có thể đang bận làm việc/học buổi chiều"
+    else:
+        period = "buổi tối"
+        default_hint = "anh Nam có thể đang ăn tối, làm việc tối hoặc nghỉ ngơi"
+
+    manual = (owner_status or "").strip()
+    if manual:
+        status_line = f"Trạng thái hiện tại do chính anh Nam báo: {manual} (ưu tiên dùng thông tin này)."
+    else:
+        status_line = f"Gợi ý sinh hoạt theo giờ: {default_hint}."
+
+    return (
+        f"[THỜI GIAN HIỆN TẠI: {weekday}, {dt.strftime('%d/%m/%Y lúc %H:%M')} (GMT+7 Hà Nội — {period})]\n"
+        f"{status_line}\n"
+        "Lưu ý: chỉ nhắc giờ hoặc trạng thái này thi thoảng khi thật tự nhiên và hợp ngữ cảnh, "
+        "tuyệt đối không lặp máy móc giờ giấc ở mọi câu."
+    )
 
 
 def build_zalo_ws_heartbeat(now_ms: int, req_seq: int) -> bytes:
@@ -127,7 +191,7 @@ class _PendingMessage:
 
 
 def _start_of_local_day_ms(now_ms: int) -> int:
-    dt = datetime.fromtimestamp(now_ms / 1000.0)
+    dt = datetime.fromtimestamp(now_ms / 1000.0, tz=_HANOI_TZ)
     midnight = dt.replace(hour=0, minute=0, second=0, microsecond=0)
     return int(midnight.timestamp() * 1000)
 
@@ -145,6 +209,7 @@ class DmReplyEngine:
         own_uid: str,
         started_at_ms: int,
         cloud_thread_id: str = "",
+        rag_service: NevpsRagService | None = None,
         sleep_fn=time.sleep,
         now_ms_fn=None,
         jitter_fn=None,
@@ -164,6 +229,17 @@ class DmReplyEngine:
         self.sticker_store = (
             StickerStore(Path(config.ai.stickers_path)) if config.ai.stickers_path else None
         )
+        if rag_service is not None:
+            self.rag_service: NevpsRagService | None = rag_service
+        elif config.ai.rag_enabled and config.ai.rag_knowledge_path:
+            self.rag_service = NevpsRagService.from_config(
+                knowledge_path=config.ai.rag_knowledge_path,
+                catalog_url=config.ai.rag_catalog_url,
+                catalog_ttl_sec=config.ai.rag_catalog_ttl_sec,
+                top_k=config.ai.rag_top_k,
+            )
+        else:
+            self.rag_service = None
 
         self._state_lock = threading.Lock()
         self._seen_msg_ids: OrderedDict[str, None] = OrderedDict()
@@ -317,11 +393,112 @@ class DmReplyEngine:
             if self.sticker_store is not None
             else ""
         )
+        rag_suffix = ""
+        if self.config.ai.rag_enabled:
+            kb_count = len(self.rag_service.knowledge_base.chunks) if self.rag_service is not None else 0
+            rag_suffix = f" | RAG=BẬT ({kb_count} mục)"
+        owner_status = (self.db.get_bot_state(_OWNER_STATUS_STATE_KEY) or "").strip()
+        status_suffix = f" | trạng thái='{owner_status}'" if owner_status else ""
         return (
             f"AI={state} | handover đang chờ={active_handovers} | "
             f"tắt thủ công (/ai off)={manual_paused} | đã trả lời hôm nay={replied_today}"
-            f"{sticker_suffix}"
+            f"{sticker_suffix}{rag_suffix}{status_suffix}"
         )
+
+    def _parse_auto_mode(self, raw: str | None, now_ms: int) -> str | None:
+        if not raw or ":" not in raw:
+            return None
+        mode, ts_raw = raw.split(":", 1)
+        if mode not in {"customer", "personal"} or not ts_raw.isdigit():
+            return None
+        ttl_ms = max(1, self.config.ai.auto_mode_ttl_days) * 86_400_000
+        if now_ms - int(ts_raw) > ttl_ms:
+            return None
+        return mode
+
+    def _resolve_contact_mode(
+        self,
+        *,
+        thread_id: str,
+        author_id: str,
+        text: str,
+        history: list[dict[str, str]],
+        now_ms: int,
+    ) -> tuple[str, str]:
+        manual = self.db.get_bot_state(f"{_CONTACT_MODE_PREFIX}{thread_id}")
+        if manual in {"customer", "personal"}:
+            return manual, "manual"
+
+        if author_id in self.config.ai.customer_user_ids or thread_id in self.config.ai.customer_user_ids:
+            return "customer", "env"
+        if author_id in self.config.ai.personal_user_ids or thread_id in self.config.ai.personal_user_ids:
+            return "personal", "env"
+
+        direct_intent = detect_message_intent(text)
+        if direct_intent in {"customer", "personal"}:
+            self.db.set_bot_state(f"{_AUTO_MODE_PREFIX}{thread_id}", f"{direct_intent}:{now_ms}", now_ms)
+            return direct_intent, "auto_msg"
+
+        sticky = self._parse_auto_mode(self.db.get_bot_state(f"{_AUTO_MODE_PREFIX}{thread_id}"), now_ms)
+        if sticky in {"customer", "personal"}:
+            return sticky, "auto_sticky"
+
+        # Check recent user turns in current history window (customer takes priority).
+        saw_personal = False
+        for item in reversed(history):
+            if item.get("role") != "user":
+                continue
+            hist_intent = detect_message_intent(str(item.get("content") or ""))
+            if hist_intent == "customer":
+                self.db.set_bot_state(f"{_AUTO_MODE_PREFIX}{thread_id}", f"customer:{now_ms}", now_ms)
+                return "customer", "auto_history"
+            if hist_intent == "personal":
+                saw_personal = True
+        if saw_personal:
+            return "personal", "auto_history"
+
+        return "personal", "default"
+
+    def _format_modes_summary(self) -> str:
+        now_ms = self._now_ms()
+        manual_rows = self.db.list_bot_state_prefix(_CONTACT_MODE_PREFIX)
+        manual_customers = [k[len(_CONTACT_MODE_PREFIX):] for k, v in manual_rows if v == "customer"]
+        manual_personal = [k[len(_CONTACT_MODE_PREFIX):] for k, v in manual_rows if v == "personal"]
+        auto_rows = self.db.list_bot_state_prefix(_AUTO_MODE_PREFIX)
+        auto_customers = [
+            k[len(_AUTO_MODE_PREFIX):]
+            for k, v in auto_rows
+            if self._parse_auto_mode(v, now_ms) == "customer"
+        ]
+        auto_personal = [
+            k[len(_AUTO_MODE_PREFIX):]
+            for k, v in auto_rows
+            if self._parse_auto_mode(v, now_ms) == "personal"
+        ]
+        lines = [
+            "🏷️ Danh sách phân loại liên hệ:",
+            f"• Khách NeVPS gắn tay (/mode vps): {len(manual_customers)}"
+            + (f" — {', '.join(manual_customers[:10])}" if manual_customers else ""),
+            f"• Bạn bè/GĐ gắn tay (/mode ban): {len(manual_personal)}"
+            + (f" — {', '.join(manual_personal[:10])}" if manual_personal else ""),
+            f"• Tự nhận diện khách VPS (sticky): {len(auto_customers)}"
+            + (f" — {', '.join(auto_customers[:10])}" if auto_customers else ""),
+            f"• Tự nhận diện bạn bè (sticky): {len(auto_personal)}",
+        ]
+        return "\n".join(lines)
+
+    def _notify_cloud_quietly(self, text: str) -> None:
+        if not self.cloud_thread_id or self.config.ai.dry_run:
+            return
+        try:
+            self._send_with_echo_guard(
+                text=text,
+                reply_msg=None,
+                thread_id=self.cloud_thread_id,
+                quote=False,
+            )
+        except Exception as exc:
+            logger.debug("[cloud] Không gửi được thông báo riêng vào My Documents: %s", exc)
 
     def _handle_cloud_command(
         self,
@@ -367,6 +544,34 @@ class DmReplyEngine:
             reply_text = f"⚡ Đã kích hoạt lại AI NGAY (đã gỡ {cleared} trạng thái tạm dừng/handover)."
         elif cmd in _CLOUD_STATUS_COMMANDS:
             reply_text = f"🤖 Trạng thái bot:\n{self.get_status_summary()}"
+        elif cmd in _CLOUD_MODES_COMMANDS:
+            reply_text = self._format_modes_summary()
+        elif cmd == "/status" or cmd.startswith("/status "):
+            arg = " ".join(text.split()[1:]).strip()
+            if not arg:
+                dt = datetime.fromtimestamp(now_ms / 1000.0, tz=_HANOI_TZ)
+                current_status = (self.db.get_bot_state(_OWNER_STATUS_STATE_KEY) or "").strip()
+                if current_status:
+                    reply_text = (
+                        f"🕒 Hiện tại: {dt.strftime('%H:%M %d/%m/%Y')} (GMT+7)\n"
+                        f"📌 Trạng thái anh Nam (đặt tay): {current_status}\n"
+                        "Gõ /status auto để quay về lịch giờ tự động."
+                    )
+                else:
+                    reply_text = (
+                        f"🕒 Hiện tại: {dt.strftime('%H:%M %d/%m/%Y')} (GMT+7)\n"
+                        "📌 Trạng thái anh Nam: đang dùng lịch giờ Hà Nội tự động.\n"
+                        "Ví dụ: /status đang đi cafe"
+                    )
+            elif arg.lower() in _CLOUD_OWNER_STATUS_CLEAR:
+                self.db.delete_bot_state(_OWNER_STATUS_STATE_KEY)
+                logger.info("[cloud] Đã xóa trạng thái thủ công, quay về lịch GMT+7 tự động.")
+                reply_text = "🕒 Đã xóa trạng thái đặt tay — đệ quay về đoán theo giờ Hà Nội (GMT+7) tự động."
+            else:
+                saved_status = arg[:160]
+                self.db.set_bot_state(_OWNER_STATUS_STATE_KEY, saved_status, now_ms)
+                logger.info("[cloud] Đã đặt trạng thái anh Nam: %r", saved_status)
+                reply_text = f"📌 Đã ghi nhớ trạng thái anh Nam: {saved_status}\n(Gõ /status auto để tắt khi xong.)"
         elif cmd in _CLOUD_HELP_COMMANDS:
             reply_text = _CLOUD_HELP_TEXT
         else:
@@ -417,7 +622,7 @@ class DmReplyEngine:
             logger.debug("Bỏ qua echo tin AI gửi tới thread=%s mid=%s", thread_id, mid)
             return
 
-        lower = text.lower().strip()
+        lower = " ".join(text.lower().split())
         if lower == "/ai off":
             self.db.set_bot_state(f"ai_paused:{thread_id}", "manual", now_ms)
             self._cancel_pending(thread_id)
@@ -427,6 +632,24 @@ class DmReplyEngine:
             self.db.delete_bot_state(f"ai_paused:{thread_id}")
             self.db.delete_bot_state(f"ai_handover_until:{thread_id}")
             logger.info("[owner] Đã BẬT lại AI cho thread=%s", thread_id)
+            return
+        if lower in _MODE_CUSTOMER_COMMANDS:
+            self.db.set_bot_state(f"{_CONTACT_MODE_PREFIX}{thread_id}", "customer", now_ms)
+            self.db.delete_bot_state(f"{_AUTO_MODE_PREFIX}{thread_id}")
+            logger.info("[mode] Chủ tài khoản gắn nhãn KHÁCH NeVPS cho thread=%s", thread_id)
+            self._notify_cloud_quietly(f"🏷️ Đã khóa thread={thread_id} là KHÁCH NeVPS (bật RAG, tắt sticker).")
+            return
+        if lower in _MODE_PERSONAL_COMMANDS:
+            self.db.set_bot_state(f"{_CONTACT_MODE_PREFIX}{thread_id}", "personal", now_ms)
+            self.db.delete_bot_state(f"{_AUTO_MODE_PREFIX}{thread_id}")
+            logger.info("[mode] Chủ tài khoản gắn nhãn BẠN BÈ/GĐ cho thread=%s", thread_id)
+            self._notify_cloud_quietly(f"🏷️ Đã khóa thread={thread_id} là BẠN BÈ/GIA ĐÌNH (tắt RAG VPS).")
+            return
+        if lower in _MODE_AUTO_COMMANDS:
+            self.db.delete_bot_state(f"{_CONTACT_MODE_PREFIX}{thread_id}")
+            self.db.delete_bot_state(f"{_AUTO_MODE_PREFIX}{thread_id}")
+            logger.info("[mode] Chủ tài khoản đặt lại TỰ NHẬN DIỆN cho thread=%s", thread_id)
+            self._notify_cloud_quietly(f"🏷️ Đã đặt lại thread={thread_id} về chế độ TỰ NHẬN DIỆN.")
             return
 
         # Owner manually replied from phone/PC -> record context and pause AI temporarily
@@ -556,7 +779,7 @@ class DmReplyEngine:
             logger.info("[skip] thread=%s: author=%s nằm trong AI_BLOCK_USER_IDS.", thread_id_str, author_str)
             return
 
-        local_dt = datetime.fromtimestamp(now_ms / 1000.0)
+        local_dt = datetime.fromtimestamp(now_ms / 1000.0, tz=_HANOI_TZ)
         if not is_within_active_hours(self.config.ai.active_hours, local_dt):
             logger.info("[skip] thread=%s: ngoài khung giờ AI_ACTIVE_HOURS=%s.", thread_id_str, self.config.ai.active_hours)
             return
@@ -727,24 +950,67 @@ class DmReplyEngine:
 
         if not self._can_reply(thread_id, latest.generation):
             return
-        sticker_hint = ""
-        if self.config.ai.stickers_enabled and self.sticker_store is not None:
-            sticker_hint = self.sticker_store.format_prompt_hint()
+
+        contact_mode = "personal"
+        mode_source = "legacy"
+        system_prompt_override: str | None = None
+        extra_note = ""
+        allow_stickers = True
+
+        if self.config.ai.rag_enabled:
+            contact_mode, mode_source = self._resolve_contact_mode(
+                thread_id=thread_id,
+                author_id=latest.author_id,
+                text=combined_text,
+                history=history,
+                now_ms=now_ms,
+            )
+            logger.info(
+                "[mode] thread=%s (%s) -> %s (%s)",
+                thread_id,
+                display_name or latest.author_id,
+                contact_mode,
+                mode_source,
+            )
+            if contact_mode == "customer":
+                system_prompt_override = self.config.ai.customer_system_prompt
+                allow_stickers = False
+                if self.rag_service is not None:
+                    extra_note = self.rag_service.build_customer_context(combined_text, history)
+            elif contact_mode == "neutral":
+                system_prompt_override = self.config.ai.neutral_system_prompt
+                allow_stickers = False
+            else:
+                system_prompt_override = None
+                allow_stickers = True
+
+        owner_status = (self.db.get_bot_state(_OWNER_STATUS_STATE_KEY) or "").strip()
+        time_note = build_hanoi_time_context(
+            now_ms,
+            owner_status=owner_status,
+            contact_mode=contact_mode,
+        )
+        extra_note = f"{time_note}\n\n{extra_note}".strip() if extra_note else time_note
+
+        if allow_stickers and self.config.ai.stickers_enabled and self.sticker_store is not None:
+            sticker_hint = self.sticker_store.format_prompt_hint(
+                max_stickers=self.config.ai.max_stickers_per_reply
+            )
+            if sticker_hint:
+                extra_note = f"{extra_note}\n\n{sticker_hint}".strip() if extra_note else sticker_hint
+
+        call_kwargs: dict[str, Any] = {
+            "history": history,
+            "user_message": combined_text,
+            "sender_name": display_name,
+        }
+        if extra_note:
+            call_kwargs["extra_system_note"] = extra_note
+        if system_prompt_override:
+            call_kwargs["system_prompt_override"] = system_prompt_override
 
         try:
-            if sticker_hint:
-                result = self.ai_router.generate_reply(
-                    history=history,
-                    user_message=combined_text,
-                    sender_name=display_name,
-                    extra_system_note=sticker_hint,
-                )
-            else:
-                result = self.ai_router.generate_reply(
-                    history=history,
-                    user_message=combined_text,
-                    sender_name=display_name,
-                )
+            result = self.ai_router.generate_reply(**call_kwargs)
         except AiExhaustedError as exc:
             logger.warning("[ai] Không tạo được câu trả lời cho thread=%s: %s", thread_id, exc)
             self.db.log_ai_reply(
@@ -775,14 +1041,24 @@ class DmReplyEngine:
             if self.sticker_store is not None
             else ()
         )
-        clean_text, sticker_tag = parse_sticker_tag(result.text, known_names=known_sticker_names)
-        matched_sticker = (
-            self.sticker_store.find_by_name(sticker_tag)
-            if (sticker_tag and self.config.ai.stickers_enabled and self.sticker_store is not None)
-            else None
+        clean_text, sticker_tags = parse_sticker_tags(
+            result.text,
+            known_names=known_sticker_names,
+            max_count=self.config.ai.max_stickers_per_reply,
         )
-        if not clean_text and matched_sticker is None:
-            logger.warning("[ai] Phản hồi rỗng sau khi lọc thẻ sticker (tag=%r), bỏ qua gửi.", sticker_tag)
+        matched_stickers = []
+        if (
+            allow_stickers
+            and sticker_tags
+            and self.config.ai.stickers_enabled
+            and self.sticker_store is not None
+        ):
+            for tag in sticker_tags:
+                entry = self.sticker_store.find_by_name(tag)
+                if entry is not None:
+                    matched_stickers.append(entry)
+        if not clean_text and not matched_stickers:
+            logger.warning("[ai] Phản hồi rỗng sau khi lọc thẻ sticker (tags=%r), bỏ qua gửi.", sticker_tags)
             return
 
         # Re-check pause/handover in case owner jumped in while AI was generating
@@ -791,7 +1067,11 @@ class DmReplyEngine:
             return
 
         if self.config.ai.dry_run:
-            sticker_info = f" [sticker:{matched_sticker.name}]" if matched_sticker else ""
+            sticker_info = (
+                " " + " ".join(f"[sticker:{entry.name}]" for entry in matched_stickers)
+                if matched_stickers
+                else ""
+            )
             logger.info(
                 "[dry-run] thread=%s (%s) provider=%s/%s latency=%dms\n  IN : %s\n  OUT: %s%s",
                 thread_id,
@@ -851,34 +1131,37 @@ class DmReplyEngine:
                 )
                 return
 
-        sent_sticker_name = ""
-        if matched_sticker is not None:
-            if not clean_text or self._random() <= self.config.ai.sticker_chance:
-                if clean_text and self.config.ai.reply_delay_ms > 0:
-                    self._sleep(0.5)
-                if self._can_reply(thread_id, latest.generation):
+        sent_sticker_names: list[str] = []
+        if matched_stickers:
+            should_send_stickers = (not clean_text) or (self._random() <= self.config.ai.sticker_chance)
+            if should_send_stickers:
+                for idx, entry in enumerate(matched_stickers):
+                    if self.config.ai.reply_delay_ms > 0:
+                        self._sleep(0.4 if (idx == 0 and clean_text) else (0.35 if idx > 0 else 0.0))
+                    if not self._can_reply(thread_id, latest.generation):
+                        break
                     try:
                         sticker_mid = self.transport.send_sticker(
-                            sticker_type=matched_sticker.sticker_type,
-                            sticker_id=matched_sticker.sticker_id,
-                            cate_id=matched_sticker.cate_id,
+                            sticker_type=entry.sticker_type,
+                            sticker_id=entry.sticker_id,
+                            cate_id=entry.cate_id,
                             thread_id=thread_id,
                         )
                         self._remember_bot_sent_id(sticker_mid)
-                        sent_sticker_name = matched_sticker.name
+                        sent_sticker_names.append(entry.name)
                         if not sent_msg_id:
                             sent_msg_id = sticker_mid
-                        logger.info("[sticker] Đã gửi kèm sticker '%s' tới thread=%s", matched_sticker.name, thread_id)
+                        logger.info("[sticker] Đã gửi kèm sticker '%s' tới thread=%s", entry.name, thread_id)
                     except Exception as exc:
-                        logger.warning("[sticker] Gửi sticker '%s' lỗi thread=%s: %s", matched_sticker.name, thread_id, exc)
+                        logger.warning("[sticker] Gửi sticker '%s' lỗi thread=%s: %s", entry.name, thread_id, exc)
             else:
                 logger.info(
-                    "[sticker] Bỏ qua sticker '%s' do AI_STICKER_CHANCE=%.2f.",
-                    matched_sticker.name,
+                    "[sticker] Bỏ qua %d sticker do AI_STICKER_CHANCE=%.2f.",
+                    len(matched_stickers),
                     self.config.ai.sticker_chance,
                 )
 
-        if not clean_text and not sent_sticker_name:
+        if not clean_text and not sent_sticker_names:
             return
 
         sent_at_ms = self._now_ms()
@@ -896,7 +1179,7 @@ class DmReplyEngine:
                 created_at=sent_at_ms,
             )
 
-        saved_reply_text = clean_text or f"[gửi sticker {sent_sticker_name}]"
+        saved_reply_text = clean_text or f"[gửi sticker {', '.join(sent_sticker_names)}]"
         self.db.save_dm_message(
             thread_id=thread_id,
             message_id=sent_msg_id or f"ai:{latest.mid}:{sent_at_ms}",
@@ -930,7 +1213,7 @@ class DmReplyEngine:
             result.model,
             result.latency_ms,
             len(batch),
-            f", sticker={sent_sticker_name}" if sent_sticker_name else "",
+            f", stickers={','.join(sent_sticker_names)}" if sent_sticker_names else "",
         )
 
     def shutdown(self) -> None:

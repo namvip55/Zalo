@@ -53,12 +53,15 @@ trên **tài khoản Zalo cá nhân** bằng chuỗi **API AI miễn phí có t�
 
 Bot tự nhận diện ngữ cảnh người nhắn để **bật RAG NeVPS cho khách mua VPS** và **giữ giọng trò chuyện tự nhiên (tắt RAG) cho bạn bè/người nhà**:
 
-- **3 tầng định tuyến (`app/nevps_rag.py` + `app/ai_router.py`):** `customer` (khách NeVPS, có BM25 RAG + giá live), `personal` (bạn bè/gia đình, không chèn thông tin bán VPS), và `neutral` (người lạ chưa rõ mục đích).
+- **3 tầng định tuyến (`app/nevps_rag.py` + `app/ai_router.py`):** `customer` (khách NeVPS, có BM25 RAG + giá live, tắt sticker), `personal` (**mặc định** cho bạn bè/gia đình và mọi tin chưa nhắc tới VPS — nhập vai "thằng đệ trung thành của anh Nam", tự lễ phép với người lớn/tếu táo với bạn bè, dùng nhiều sticker / lặp 2 sticker giống nhau / đôi khi chỉ gửi sticker).
+- **Nhận thức giờ Hà Nội (GMT+7) & trạng thái tay:** Bot tự gắn ngữ cảnh giờ Hà Nội cố định `UTC+7` (không phụ thuộc timezone VPS; đêm `23:30–07:30` báo anh Nam đang ngủ, trưa `11:30–13:30` nghỉ trưa...) để nhắc thi thoảng tự nhiên. Chủ máy gõ trong **`Cloud của tôi` (`My Documents`)**:
+  - `/status <việc đang làm>` — đặt trạng thái ưu tiên (vd `/status đang đi cafe`).
+  - `/status auto` — quay lại đoán theo lịch giờ Hà Nội GMT+7.
 - **Lệnh chủ tài khoản ngay trong đoạn chat 1-1:**
   - `/mode vps` (hoặc `/mode khach`, `/mode customer`) — khóa là khách NeVPS (bật RAG).
   - `/mode ban` (hoặc `/mode personal`, `/mode family`, `/mode gd`) — khóa là bạn bè/người nhà (tắt RAG).
-  - `/mode auto` — trả về tự nhận diện.
-- **Biến `.env` chính:** `AI_RAG_ENABLED=1`, `AI_RAG_KNOWLEDGE_PATH=./knowledge/nevps_kb.md`, `AI_RAG_CATALOG_URL=https://nevps.cloud/api/catalog`, `AI_RAG_CATALOG_TTL_SEC=600`, `AI_RAG_TOP_K=3`, `AI_AUTO_MODE_TTL_DAYS=7`, `AI_PERSONAL_USER_IDS`.
+  - `/mode auto` — trả về tự nhận diện (mặc định `personal`, hỏi VPS tự bật RAG).
+- **Biến `.env` chính:** `AI_TEMPERATURE=0.85`, `AI_MAX_STICKERS_PER_REPLY=3`, `AI_RAG_ENABLED=1`, `AI_RAG_KNOWLEDGE_PATH=./knowledge/nevps_kb.md`, `AI_RAG_CATALOG_URL=https://nevps.cloud/api/catalog`, `AI_RAG_CATALOG_TTL_SEC=600`, `AI_RAG_TOP_K=3`, `AI_AUTO_MODE_TTL_DAYS=7`, `AI_PERSONAL_USER_IDS`.
 - **Hạ tầng live & đồng bộ:** Đang chạy live trên VPS Linux **`#36083`** (`vps-621-6nwhdrtx`) bằng PM2 `zalo-personal-ai`. Khi `../Đại lý VPS- vps1k.net/src/lib/rag/knowledge-base.ts` đổi chính sách/tính năng, cập nhật lại `knowledge/nevps_kb.md` (xem thêm `../Đại lý VPS- vps1k.net/docs/13-HE-SINH-THAI-VA-LIEN-KET-DU-AN.md`).
 
 ## Triển khai trên máy tính cá nhân (Windows / macOS / Linux)

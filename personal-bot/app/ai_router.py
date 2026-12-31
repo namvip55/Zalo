@@ -201,8 +201,14 @@ class AiRouter:
         with self._lock:
             self._cooldown_until.pop(slot_id, None)
 
-    def _build_system_prompt(self, sender_name: str, extra_system_note: str = "") -> str:
-        parts = [self.config.system_prompt.strip()]
+    def _build_system_prompt(
+        self,
+        sender_name: str,
+        extra_system_note: str = "",
+        system_prompt_override: str | None = None,
+    ) -> str:
+        base_prompt = (system_prompt_override or "").strip() or self.config.system_prompt.strip()
+        parts = [base_prompt]
         if sender_name.strip():
             parts.append(f"Người đang nhắn tin với bạn tên là: {sender_name.strip()}.")
         if extra_system_note.strip():
@@ -216,13 +222,18 @@ class AiRouter:
         user_message: str,
         sender_name: str = "",
         extra_system_note: str = "",
+        system_prompt_override: str | None = None,
     ) -> AiReplyResult:
         if not self._providers:
             raise AiExhaustedError(
                 [ProviderAttempt(provider="none", model="-", error="Chưa cấu hình API key/URL nguồn AI nào.")]
             )
 
-        system_prompt = self._build_system_prompt(sender_name, extra_system_note)
+        system_prompt = self._build_system_prompt(
+            sender_name,
+            extra_system_note,
+            system_prompt_override=system_prompt_override,
+        )
         timeout_sec = max(1.0, self.config.timeout_ms / 1000.0)
         attempts: list[ProviderAttempt] = []
         started = time.monotonic()

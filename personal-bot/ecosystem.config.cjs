@@ -20,6 +20,7 @@ module.exports = {
       autorestart: true,
       restart_delay: 5000,
       max_restarts: 20,
+      max_memory_restart: "150M",
       time: true,
       env: {
         PYTHONUNBUFFERED: "1",

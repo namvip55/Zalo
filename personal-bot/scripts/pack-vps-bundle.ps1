@@ -149,7 +149,7 @@ try {
     New-Item -ItemType Directory -Force -Path $LinuxStagedBot | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $LinuxStagedBot "scripts") | Out-Null
 
-    foreach ($DirName in @("app", "zlapi", "tests")) {
+    foreach ($DirName in @("app", "zlapi", "tests", "knowledge")) {
         $SrcDir = Join-Path $PersonalBotDir $DirName
         if (-not (Test-Path $SrcDir)) {
             throw "Thiếu thư mục bắt buộc: $SrcDir"
@@ -184,7 +184,7 @@ try {
     New-Item -ItemType Directory -Force -Path $WinStagedBot | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $WinStagedBot "scripts") | Out-Null
 
-    foreach ($DirName in @("app", "zlapi", "tests")) {
+    foreach ($DirName in @("app", "zlapi", "tests", "knowledge")) {
         Copy-CleanTree -SourceDir (Join-Path $PersonalBotDir $DirName) -DestDir (Join-Path $WinStagedBot $DirName)
     }
 

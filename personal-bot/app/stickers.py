@@ -67,44 +67,73 @@ def extract_sticker_from_message(message: Any, message_object: Any) -> tuple[int
     return (sticker_id, cate_id, sticker_type)
 
 
-def parse_sticker_tag(text: str, known_names: Iterable[str] | None = None) -> tuple[str, str | None]:
-    """Strip [sticker:<name>] tags (and bare [<known_name>] LLM variants) from text."""
+def parse_sticker_tags(
+    text: str,
+    known_names: Iterable[str] | None = None,
+    max_count: int = 3,
+) -> tuple[str, list[str]]:
+    """Strip [sticker:<name>] tags (and bare [<known_name>] LLM variants) in order.
+
+    Allows repeated identical tags (e.g. ``[sticker:cuoi] [sticker:cuoi]``) and caps
+    returned tags at ``max_count`` while removing all matched tags from the text.
+    """
     if not text:
-        return "", None
-    first_tag: str | None = None
+        return "", []
+    limit = max(1, int(max_count))
+    found: list[tuple[int, str]] = []
 
     def _replace_explicit(match: re.Match[str]) -> str:
-        nonlocal first_tag
         name = match.group(1).strip()
-        if first_tag is None and name:
-            first_tag = name
+        if name:
+            found.append((match.start(), name))
         return ""
 
-    cleaned = _STICKER_TAG_RE.sub(_replace_explicit, text)
-
+    # Collect matches in order across both explicit and bare forms before stripping.
+    known_map: dict[str, str] = {}
     if known_names:
-        known_map: dict[str, str] = {}
         for raw_name in known_names:
             norm = _normalize_sticker_key(raw_name)
             if norm and norm not in known_map:
                 known_map[norm] = raw_name.strip()
-        if known_map:
-            def _replace_bare(match: re.Match[str]) -> str:
-                nonlocal first_tag
-                key = _normalize_sticker_key(match.group(1))
-                canonical = known_map.get(key)
-                if canonical is None:
-                    return match.group(0)
-                if first_tag is None:
-                    first_tag = canonical
-                return ""
 
-            cleaned = _BARE_BRACKET_RE.sub(_replace_bare, cleaned)
+    explicit_spans: list[tuple[int, int]] = []
+    for match in _STICKER_TAG_RE.finditer(text):
+        explicit_spans.append(match.span())
+        name = match.group(1).strip()
+        if name:
+            found.append((match.start(), name))
+
+    if known_map:
+        for match in _BARE_BRACKET_RE.finditer(text):
+            s, e = match.span()
+            if any(not (e <= es or s >= ee) for es, ee in explicit_spans):
+                continue
+            key = _normalize_sticker_key(match.group(1))
+            canonical = known_map.get(key)
+            if canonical is not None:
+                found.append((s, canonical))
+
+    found.sort(key=lambda item: item[0])
+    tags = [name for _pos, name in found[:limit]]
+
+    cleaned = _STICKER_TAG_RE.sub("", text)
+    if known_map:
+        def _replace_bare(match: re.Match[str]) -> str:
+            key = _normalize_sticker_key(match.group(1))
+            return "" if key in known_map else match.group(0)
+
+        cleaned = _BARE_BRACKET_RE.sub(_replace_bare, cleaned)
 
     cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
-    return cleaned, first_tag
+    return cleaned, tags
+
+
+def parse_sticker_tag(text: str, known_names: Iterable[str] | None = None) -> tuple[str, str | None]:
+    """Strip [sticker:<name>] tags (and bare [<known_name>] LLM variants) from text."""
+    cleaned, tags = parse_sticker_tags(text, known_names=known_names, max_count=1)
+    return cleaned, (tags[0] if tags else None)
 
 
 class StickerStore:
@@ -236,17 +265,20 @@ class StickerStore:
                     return entry
         return None
 
-    def format_prompt_hint(self) -> str:
+    def format_prompt_hint(self, max_stickers: int = 3) -> str:
         entries = self.list_entries()
         if not entries:
             return ""
+        limit = max(1, int(max_stickers))
         items = [f"{e.name} ({e.desc})" if e.desc else e.name for e in entries]
         example_name = entries[0].name
         return (
             "Sticker Zalo yêu thích có sẵn: "
             + ", ".join(items)
-            + ". Nếu thật sự hợp cảm xúc (chào hỏi, cười, đồng ý, trêu nhẹ...), "
-            f"bạn có thể gắn DUY NHẤT 1 thẻ ở cuối tin nhắn. "
-            f"LUÔN viết đúng dạng [sticker:tên] (ví dụ [sticker:{example_name}]), "
-            "không viết thiếu chữ sticker:; không lạm dụng ở mọi tin."
+            + ". Dùng sticker năng nổ & tự nhiên kiểu bạn bè/đệ ruột! "
+            f"Bạn có thể gắn 1-{limit} thẻ ở cuối tin (tối đa {limit} sticker), "
+            f"ví dụ lặp 2 cái giống nhau cho vui: [sticker:{example_name}] [sticker:{example_name}]. "
+            "Đôi khi với tin ngắn kiểu cười, ok, chúc ngủ ngon hoặc trêu đùa, "
+            f"hãy CHỈ trả lời bằng 1-2 thẻ sticker (không cần chữ). "
+            f"LUÔN viết đúng dạng [sticker:tên] (ví dụ [sticker:{example_name}]), không viết thiếu chữ sticker:."
         )

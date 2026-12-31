@@ -9,7 +9,7 @@ from app.ai_router import AiReplyResult, AiRouter
 from app.bot import DmReplyEngine
 from app.config import AiConfig, AppConfig, ProviderSettings, ZaloConfig
 from app.db import BotDatabase
-from app.stickers import StickerStore, extract_sticker_from_message, parse_sticker_tag
+from app.stickers import StickerStore, extract_sticker_from_message, parse_sticker_tag, parse_sticker_tags
 
 
 class _StickerFakeRouter(AiRouter):
@@ -297,6 +297,125 @@ class TestStickers(unittest.TestCase):
                 )
                 self.assertIn("[sticker:ninh]", router.notes[0])
                 self.assertIsNotNone(store.find_by_name("hoi-cham"))
+            finally:
+                db.close()
+
+    def test_multi_sticker_parse_and_duplicate_send(self) -> None:
+        known = ["cuoi", "ninh", "ok"]
+        self.assertEqual(
+            parse_sticker_tags("Haha [sticker:cuoi] [sticker:cuoi]", known_names=known, max_count=3),
+            ("Haha", ["cuoi", "cuoi"]),
+        )
+        self.assertEqual(
+            parse_sticker_tags("Oke [cuoi] [sticker:ninh] [ok] [cuoi]", known_names=known, max_count=3),
+            ("Oke", ["cuoi", "ninh", "ok"]),
+        )
+        self.assertEqual(
+            parse_sticker_tags("[sticker:cuoi] [sticker:cuoi]", known_names=known, max_count=3),
+            ("", ["cuoi", "cuoi"]),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = BotDatabase(Path(tmp) / "bot.db")
+            stickers_path = Path(tmp) / "stickers.json"
+            store = StickerStore(stickers_path)
+            store.add(101, 201, 3, name="cuoi", desc="cười to")
+
+            router = _StickerFakeRouter("Ok đại ca [sticker:cuoi] [sticker:cuoi]")
+            transport = _StickerFakeTransport()
+            now_ms = 1_760_000_000_000
+            cfg = AppConfig(
+                db_path=str(Path(tmp) / "bot.db"),
+                zalo=ZaloConfig(),
+                ai=AiConfig(
+                    enabled=True,
+                    dry_run=False,
+                    debounce_ms=0,
+                    reply_delay_ms=0,
+                    user_cooldown_ms=0,
+                    stickers_enabled=True,
+                    stickers_path=str(stickers_path),
+                    sticker_chance=1.0,
+                    max_stickers_per_reply=3,
+                    provider_settings=ProviderSettings(groq_api_key="dummy"),
+                ),
+            )
+            engine = DmReplyEngine(
+                config=cfg,
+                db=db,
+                ai_router=router,
+                transport=transport,
+                own_uid="999",
+                started_at_ms=now_ms,
+                sleep_fn=lambda _s: None,
+                now_ms_fn=lambda: now_ms,
+                jitter_fn=lambda: 0,
+                random_fn=lambda: 0.0,
+            )
+            try:
+                engine.on_incoming_message(
+                    mid="m1",
+                    author_id="111",
+                    message="nay vui quá",
+                    message_object=SimpleNamespace(uidFrom="111", ts=str(now_ms + 100), msgType="webchat"),
+                    thread_id="111",
+                    thread_type=SimpleNamespace(name="USER"),
+                )
+                self.assertEqual(transport.sent[0]["text"], "Ok đại ca")
+                self.assertEqual(len(transport.stickers), 2)
+                self.assertEqual([s["sticker_id"] for s in transport.stickers], [101, 101])
+            finally:
+                db.close()
+
+    def test_sticker_only_reply_bypasses_chance_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = BotDatabase(Path(tmp) / "bot.db")
+            stickers_path = Path(tmp) / "stickers.json"
+            store = StickerStore(stickers_path)
+            store.add(555, 666, 3, name="cuoi", desc="cười")
+
+            router = _StickerFakeRouter("[sticker:cuoi] [sticker:cuoi]")
+            transport = _StickerFakeTransport()
+            now_ms = 1_760_000_000_000
+            cfg = AppConfig(
+                db_path=str(Path(tmp) / "bot.db"),
+                zalo=ZaloConfig(),
+                ai=AiConfig(
+                    enabled=True,
+                    dry_run=False,
+                    debounce_ms=0,
+                    reply_delay_ms=0,
+                    user_cooldown_ms=0,
+                    stickers_enabled=True,
+                    stickers_path=str(stickers_path),
+                    sticker_chance=0.0,
+                    max_stickers_per_reply=3,
+                    provider_settings=ProviderSettings(groq_api_key="dummy"),
+                ),
+            )
+            engine = DmReplyEngine(
+                config=cfg,
+                db=db,
+                ai_router=router,
+                transport=transport,
+                own_uid="999",
+                started_at_ms=now_ms,
+                sleep_fn=lambda _s: None,
+                now_ms_fn=lambda: now_ms,
+                jitter_fn=lambda: 0,
+                random_fn=lambda: 0.99,
+            )
+            try:
+                engine.on_incoming_message(
+                    mid="s1",
+                    author_id="111",
+                    message="haha",
+                    message_object=SimpleNamespace(uidFrom="111", ts=str(now_ms + 100), msgType="webchat"),
+                    thread_id="111",
+                    thread_type=SimpleNamespace(name="USER"),
+                )
+                self.assertEqual(transport.sent, [])
+                self.assertEqual([s["sticker_id"] for s in transport.stickers], [555, 555])
             finally:
                 db.close()
 
